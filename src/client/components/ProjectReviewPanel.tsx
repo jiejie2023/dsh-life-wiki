@@ -130,10 +130,47 @@ export function ReviewSectionBody({
   onFlushSave: () => void
 }) {
   const [inputVal, setInputVal] = useState('')
+  const skipInputBlurRef = useRef(false)
 
   useEffect(() => {
     setInputVal('')
   }, [mode, relPath])
+
+  const commitReviewAdd = () => {
+    const text = inputVal.trim()
+    if (!text) return
+    setInputVal('')
+    if (mode === 'progress') {
+      const cleaned = draft.thisWeekItems.filter(
+        (it) => !(it.done === null && /^[（(].*暂无.*[）)]$/.test(it.text.trim())),
+      )
+      onCommitDraft({ ...draft, thisWeekItems: [...cleaned, { done: true, text }] }, true)
+    } else if (mode === 'reflection') {
+      onCommitDraft({ ...draft, reflections: [...draft.reflections, text] }, true)
+    } else {
+      onCommitDraft({ ...draft, nextWeekItems: [...draft.nextWeekItems, text] }, true)
+    }
+  }
+
+  const reviewAddKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.nativeEvent.isComposing) return
+    if (e.key === 'Escape' && inputVal) {
+      e.preventDefault()
+      e.stopPropagation()
+      skipInputBlurRef.current = true
+      setInputVal('')
+      e.currentTarget.blur()
+    }
+  }
+
+  const reviewAddBlur = () => {
+    if (skipInputBlurRef.current) {
+      skipInputBlurRef.current = false
+      return
+    }
+    if (typeof document !== 'undefined' && !document.hasFocus()) return
+    commitReviewAdd()
+  }
 
   if (mode === 'progress') {
     return (
@@ -218,13 +255,7 @@ export function ReviewSectionBody({
             style={{ alignItems: 'center', paddingTop: 6, paddingBottom: 6 }}
             onSubmit={(e) => {
               e.preventDefault()
-              const text = inputVal.trim()
-              if (!text) return
-              setInputVal('')
-              const cleaned = draft.thisWeekItems.filter(
-                (it) => !(it.done === null && /^[（(].*暂无.*[）)]$/.test(it.text.trim())),
-              )
-              onCommitDraft({ ...draft, thisWeekItems: [...cleaned, { done: true, text }] }, true)
+              commitReviewAdd()
             }}
           >
             <span className="lw-bullet-slot">
@@ -235,6 +266,8 @@ export function ReviewSectionBody({
               style={{ flex: 1, padding: 0, fontSize: 13.5 }}
               value={inputVal}
               onChange={(e) => setInputVal(e.target.value)}
+              onKeyDown={reviewAddKeyDown}
+              onBlur={reviewAddBlur}
               placeholder="添加本周进展"
             />
           </form>
@@ -296,10 +329,7 @@ export function ReviewSectionBody({
             style={{ alignItems: 'center', paddingTop: 6, paddingBottom: 6 }}
             onSubmit={(e) => {
               e.preventDefault()
-              const text = inputVal.trim()
-              if (!text) return
-              setInputVal('')
-              onCommitDraft({ ...draft, reflections: [...draft.reflections, text] }, true)
+              commitReviewAdd()
             }}
           >
             <span className="lw-bullet-slot">
@@ -310,6 +340,8 @@ export function ReviewSectionBody({
               style={{ flex: 1, padding: 0, fontSize: 13.5 }}
               value={inputVal}
               onChange={(e) => setInputVal(e.target.value)}
+              onKeyDown={reviewAddKeyDown}
+              onBlur={reviewAddBlur}
               placeholder="添加问题或反思"
             />
           </form>
@@ -367,10 +399,7 @@ export function ReviewSectionBody({
           style={{ alignItems: 'center', paddingTop: 6, paddingBottom: 6 }}
           onSubmit={(e) => {
             e.preventDefault()
-            const text = inputVal.trim()
-            if (!text) return
-            setInputVal('')
-            onCommitDraft({ ...draft, nextWeekItems: [...draft.nextWeekItems, text] }, true)
+            commitReviewAdd()
           }}
         >
           <span className="lw-bullet-slot">
@@ -381,6 +410,8 @@ export function ReviewSectionBody({
             style={{ flex: 1, padding: 0, fontSize: 13.5 }}
             value={inputVal}
             onChange={(e) => setInputVal(e.target.value)}
+            onKeyDown={reviewAddKeyDown}
+            onBlur={reviewAddBlur}
             placeholder="添加下周重点"
           />
         </form>

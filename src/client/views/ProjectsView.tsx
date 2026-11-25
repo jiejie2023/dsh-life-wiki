@@ -116,6 +116,7 @@ export function ProjectsView({
   const [selectedArchived, setSelectedArchived] = useState(false)
   const [detailTab, setDetailTab] = useState<DetailTab>('plan')
   const [newPlanText, setNewPlanText] = useState('')
+  const skipPlanBlurRef = useRef(false)
   const [goalDraft, setGoalDraft] = useState<string | null>(null)
   const goalRef = useRef<HTMLTextAreaElement | null>(null)
 
@@ -1383,6 +1384,24 @@ export function ProjectsView({
                   style={{ flex: 1, padding: 0, fontSize: 13.5 }}
                   value={newPlanText}
                   onChange={(e) => setNewPlanText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing) return
+                    if (e.key === 'Escape' && newPlanText) {
+                      e.preventDefault()
+                      e.stopPropagation()
+                      skipPlanBlurRef.current = true
+                      setNewPlanText('')
+                      e.currentTarget.blur()
+                    }
+                  }}
+                  onBlur={() => {
+                    if (skipPlanBlurRef.current) {
+                      skipPlanBlurRef.current = false
+                      return
+                    }
+                    if (typeof document !== 'undefined' && !document.hasFocus()) return
+                    void handleAddPlan(activeDetail)
+                  }}
                   placeholder="添加计划"
                 />
               </form>

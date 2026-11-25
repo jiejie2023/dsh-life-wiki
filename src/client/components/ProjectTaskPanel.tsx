@@ -90,9 +90,36 @@ export function ProjectTaskPanel({
   const [logInput, setLogInput] = useState('')
   const [reflectionInput, setReflectionInput] = useState('')
   const addInputRef = useRef<HTMLInputElement>(null)
+  const addTaskFormRef = useRef<HTMLFormElement>(null)
+  const skipAddBlurRef = useRef(false)
   const editTextareaRef = useRef<HTMLTextAreaElement | null>(null)
   const editOrigRef = useRef('')
   const editHandledRef = useRef(false)
+
+  const commitNewTask = () => {
+    const cleaned = newTaskText.trim()
+    if (!cleaned) {
+      setNewPrioOpen(false)
+      return
+    }
+    setNewTaskText('')
+    setNewPrioOpen(false)
+    onAddTask(group.projectName, cleaned, draftPrio)
+  }
+
+  const commitNewLog = () => {
+    const text = logInput.trim()
+    if (!text) return
+    setLogInput('')
+    onAppendNote(group, 'log', text)
+  }
+
+  const commitNewReflection = () => {
+    const text = reflectionInput.trim()
+    if (!text) return
+    setReflectionInput('')
+    onAppendNote(group, 'reflection', text)
+  }
 
   useEffect(() => {
     setMode(group.tasks.length === 0 && group.logs.length > 0 ? 'log' : 'task')
@@ -527,15 +554,21 @@ export function ProjectTaskPanel({
 
           {!readOnly && (
             <form
+              ref={addTaskFormRef}
               className="lw-item-row"
               style={{ alignItems: 'center', paddingTop: 6, paddingBottom: 6 }}
               onSubmit={(e) => {
                 e.preventDefault()
-                const cleaned = newTaskText.trim()
-                if (!cleaned) return
-                setNewTaskText('')
-                setNewPrioOpen(false)
-                onAddTask(group.projectName, cleaned, draftPrio)
+                commitNewTask()
+              }}
+              onBlur={(e) => {
+                if (skipAddBlurRef.current) {
+                  skipAddBlurRef.current = false
+                  return
+                }
+                if (typeof document !== 'undefined' && !document.hasFocus()) return
+                if (addTaskFormRef.current?.contains(e.relatedTarget as Node | null)) return
+                commitNewTask()
               }}
             >
               <span className="lw-bullet-slot">
@@ -547,6 +580,17 @@ export function ProjectTaskPanel({
                 style={{ flex: 1, padding: 0, fontSize: 13.5 }}
                 value={newTaskText}
                 onChange={(e) => setNewTaskText(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing) return
+                  if (e.key === 'Escape' && (newTaskText || newPrioOpen)) {
+                    e.preventDefault()
+                    e.stopPropagation()
+                    skipAddBlurRef.current = true
+                    setNewTaskText('')
+                    setNewPrioOpen(false)
+                    e.currentTarget.blur()
+                  }
+                }}
                 placeholder="添加任务"
               />
               {(newTaskText.trim() || newPrioOpen) && (
@@ -562,9 +606,11 @@ export function ProjectTaskPanel({
                           key={opt.value}
                           type="button"
                           className={`lw-prio-btn ${opt.value}`}
+                          onMouseDown={(e) => e.preventDefault()}
                           onClick={() => {
                             setDraftPrio(opt.value)
                             setNewPrioOpen(false)
+                            addInputRef.current?.focus()
                           }}
                         >
                           {opt.label}
@@ -576,6 +622,7 @@ export function ProjectTaskPanel({
                       type="button"
                       className={`lw-prio-btn ${draftPrio}`}
                       title="新任务优先级（点击切换高/中/低）"
+                      onMouseDown={(e) => e.preventDefault()}
                       onClick={() => setNewPrioOpen(true)}
                     >
                       {priorityLabel(draftPrio)}
@@ -623,10 +670,7 @@ export function ProjectTaskPanel({
               style={{ alignItems: 'center', paddingTop: 6, paddingBottom: 6 }}
               onSubmit={(e) => {
                 e.preventDefault()
-                const text = logInput.trim()
-                if (!text) return
-                setLogInput('')
-                onAppendNote(group, 'log', text)
+                commitNewLog()
               }}
             >
               <span className="lw-bullet-slot">
@@ -637,6 +681,24 @@ export function ProjectTaskPanel({
                 style={{ flex: 1, padding: 0, fontSize: 13.5 }}
                 value={logInput}
                 onChange={(e) => setLogInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing) return
+                  if (e.key === 'Escape' && logInput) {
+                    e.preventDefault()
+                    e.stopPropagation()
+                    skipAddBlurRef.current = true
+                    setLogInput('')
+                    e.currentTarget.blur()
+                  }
+                }}
+                onBlur={() => {
+                  if (skipAddBlurRef.current) {
+                    skipAddBlurRef.current = false
+                    return
+                  }
+                  if (typeof document !== 'undefined' && !document.hasFocus()) return
+                  commitNewLog()
+                }}
                 placeholder="添加日志"
               />
             </form>
@@ -678,10 +740,7 @@ export function ProjectTaskPanel({
               style={{ alignItems: 'center', paddingTop: 6, paddingBottom: 6 }}
               onSubmit={(e) => {
                 e.preventDefault()
-                const text = reflectionInput.trim()
-                if (!text) return
-                setReflectionInput('')
-                onAppendNote(group, 'reflection', text)
+                commitNewReflection()
               }}
             >
               <span className="lw-bullet-slot">
@@ -692,6 +751,24 @@ export function ProjectTaskPanel({
                 style={{ flex: 1, padding: 0, fontSize: 13.5 }}
                 value={reflectionInput}
                 onChange={(e) => setReflectionInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing) return
+                  if (e.key === 'Escape' && reflectionInput) {
+                    e.preventDefault()
+                    e.stopPropagation()
+                    skipAddBlurRef.current = true
+                    setReflectionInput('')
+                    e.currentTarget.blur()
+                  }
+                }}
+                onBlur={() => {
+                  if (skipAddBlurRef.current) {
+                    skipAddBlurRef.current = false
+                    return
+                  }
+                  if (typeof document !== 'undefined' && !document.hasFocus()) return
+                  commitNewReflection()
+                }}
                 placeholder="添加反思"
               />
             </form>
