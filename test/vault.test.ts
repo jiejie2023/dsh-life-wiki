@@ -690,7 +690,7 @@ describe('LifeWiki Full Manual Closed-Loop (Seam 1B)', () => {
       // Verify Day 1 file stayed untouched even after carrying over to Day 2
       const d1Before = await readFile(join(dir, 'projects/内容运营/01_tasks/2026-11-25.md'), 'utf8')
       const d2Rel = await engine.carryOverTasks('内容运营', '2026-11-26', [
-        { text: '选题脚本制作', priority: 'high', fromLabel: '11-25' },
+        d2Grp.carryOverTasks[0]!,
       ])
       assert.equal(d2Rel, 'projects/内容运营/01_tasks/2026-11-26.md')
       const d1After = await readFile(join(dir, 'projects/内容运营/01_tasks/2026-11-25.md'), 'utf8')
@@ -721,6 +721,94 @@ describe('LifeWiki Full Manual Closed-Loop (Seam 1B)', () => {
       await engine.setRecurringTask('内容运营', '剪辑短视频', 'high', false)
       homeRaw = await readFile(join(dir, 'projects/内容运营/内容运营.md'), 'utf8')
       assert.doesNotMatch(homeRaw, /## 每日重复/)
+    })
+  })
+})
+
+describe('Life Wiki data preservation', () => {
+  const day = '2026-11-26'
+  const now = new Date(2026, 10, 26, 12)
+  it('preserves user additions in sample projects and edited sample diaries', async () => {
+    await withTempDir(async dir => {
+      await initializeVault(dir, { withSample: true, initGit: false, now })
+      const engine = createLifeWikiEngine(dir)
+      const project = (await engine.getSnapshot(day)).projects[0]!
+      const task = await engine.addTask(project.name, '自己的任务', day)
+      const diary = await engine.appendDiary('自己的内容', '2026-11-25')
+      const cleared = await clearSampleData(dir)
+      assert.ok(cleared.skippedCount > 0)
+      assert.match((await engine.readFile(diary)).content, /自己的内容/)
+      assert.match((await engine.readFile(task)).content, /自己的任务/)
+      assert.equal((await engine.getSnapshot(day)).projects[0]!.name, project.name)
+    })
+  })
+
+  it('reads all legacy and canonical sections after appending tasks and notes', async () => {
+    await withTempDir(async dir => {
+      const engine = createLifeWikiEngine(dir)
+      const path = await engine.createTaskFile('示例', day)
+      await engine.writeFile(path, '## 待办\n- [ ] 历史\n## 记录\n旧日志\n## 反思\n')
+      await engine.addTask('示例', '新增', day)
+      await engine.appendTaskEntry(path, 'log', '新日志')
+      const { content } = await engine.readFile(path)
+      assert.doesNotMatch(content, /^## 任务$/m)
+      assert.equal(parseTaskFile(content + '\n## 任务\n- [ ] 另一个已有任务\n').tasks.length, 3)
+      assert.deepEqual(parseTaskFile(content).logs, ['旧日志', '- 新日志'])
+    })
+  })
+
+  it('keeps homonymous archived ideas and finalized weekly reviews', async () => {
+    await withTempDir(async dir => {
+      await initializeVault(dir, { withSample: false, initGit: false })
+      const engine = createLifeWikiEngine(dir, { now: () => now })
+      await engine.createProject({ name: '课程', area: '工作' })
+      const review = await engine.generateWeeklyReviewDraft('课程', '2026-W48')
+      const final = '---\nstatus: final\n---\n## 反思\n用户定稿\n'
+      await engine.writeFile(review, final)
+      await engine.generateWeeklyReviewDraft('课程', '2026-W48')
+      assert.equal((await engine.readFile(review)).content, final)
+      await engine.createIdea('课程升级', '第一稿')
+      const first = await engine.cancelIdea('课程升级', '理由一')
+      await engine.createIdea('课程升级', '第二稿')
+      const second = await engine.cancelIdea('课程升级', '理由二')
+      assert.notEqual(first, second)
+      assert.match((await engine.readFile(first)).content, /理由一/)
+      assert.match((await engine.readFile(second)).content, /理由二/)
+    })
+  })
+
+  it('rechecks carry-over sources and limits recurring renames to the chosen day', async () => {
+    await withTempDir(async dir => {
+      await initializeVault(dir, { withSample: false, initGit: false })
+      const engine = createLifeWikiEngine(dir, { now: () => now })
+      await engine.createProject({ name: '课程', area: '工作' })
+      const source = await engine.addTask('课程', '备课', '2026-11-25')
+      const item = (await engine.getSnapshot(day)).today.groups[0]!.carryOverTasks[0]!
+      await engine.toggleTask(source, item.sourceLineIndex)
+      await assert.rejects(engine.carryOverTasks('课程', day, [item]), /来源任务/)
+      await engine.setRecurringTask('课程', '临帖', 'high', true)
+      await engine.materializeRecurringTask('课程', '临颜帖', 'high', day, { originalText: '临帖' })
+      const group = (await engine.getSnapshot(day)).today.groups[0]!
+      assert.equal(group.recurringTasks.length, 0)
+      assert.equal(group.tasks.filter(t => t.text.includes('临颜帖')).length, 1)
+      assert.equal((await engine.getSnapshot('2026-11-27')).today.groups[0]!.recurringTasks[0]!.text, '临帖')
+    })
+  })
+
+  it('creates missing archive and weekly review directories on demand', async () => {
+    await withTempDir(async (dir) => {
+      const engine = createLifeWikiEngine(dir, { now: () => now })
+      await mkdir(join(dir, 'projects/00_ideas'), { recursive: true })
+      await writeFile(join(dir, 'projects/00_ideas/极简测试.md'), '---\nstatus: idea\n---\n\n## 判断\n\n待定\n', 'utf8')
+      const archived = await engine.cancelIdea('极简测试', '目录尚未创建')
+      assert.equal(archived, 'projects/99_archives/极简测试.md')
+      assert.match((await engine.readFile(archived)).content, /目录尚未创建/)
+
+      await mkdir(join(dir, 'projects/极简项目'), { recursive: true })
+      await writeFile(join(dir, 'projects/极简项目/极简项目.md'), '---\nstatus: doing\narea: 工作\n---\n', 'utf8')
+      const review = await engine.generateWeeklyReviewDraft('极简项目', '2026-W48')
+      assert.equal(review, 'projects/极简项目/03_reviews/2026-W48.md')
+      assert.match((await engine.readFile(review)).content, /本周进展/)
     })
   })
 })

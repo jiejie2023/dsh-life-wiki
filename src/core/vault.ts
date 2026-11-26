@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import {
   access,
@@ -5,6 +6,7 @@ import {
   readdir,
   readFile,
   rename,
+  rm,
   stat,
   writeFile,
 } from 'node:fs/promises'
@@ -70,6 +72,21 @@ import {
 } from './markdown.ts'
 import { DEFAULT_AREAS, hasSampleDataMarker } from './scaffold.ts'
 
+const EMPTY_REVIEW = [
+  '---',
+  'status: draft',
+  '---',
+  '',
+  '## 本周进展',
+  '',
+  '本周投入：0 小时',
+  '',
+  '## 问题与反思',
+  '',
+  '## 下周重点',
+  '',
+].join('\n')
+
 const execFileAsync = promisify(execFile)
 
 const RESERVED_PROJECT_DIRS = new Set(['00_ideas', '99_archives'])
@@ -88,14 +105,15 @@ const STATUS_SORT_ORDER: Record<ProjectStatus, number> = {
 }
 
 export interface LifeWikiEngineOptions {
+  lineGuard?: { index: number; rawLine: string; relPath: string }
   now?: () => Date
 }
 
 export interface LifeWikiEngine {
   readonly rootDir: string
-  getSnapshot(dateStr?: string, weekStr?: string): Promise<BoardSnapshot>
+  getSnapshot(dateStr?: string, weekStr?: string, includeKnowledge?: boolean): Promise<BoardSnapshot>
   readFile(relPath: string): Promise<{ relPath: string; content: string }>
-  writeFile(relPath: string, content: string): Promise<void>
+  writeFile(relPath: string, content: string, expectedContent?: string): Promise<void>
   readBinaryFile(relPath: string): Promise<{ buffer: Buffer; mime: string }>
   createTaskFile(projectName: string, dateStr?: string): Promise<string>
   toggleTask(relPath: string, lineIndex: number, minutes?: number): Promise<void>
@@ -114,12 +132,12 @@ export interface LifeWikiEngine {
     text: string,
     priority: TaskPriority,
     dateStr?: string,
-    opts?: { checked?: boolean; minutes?: number | null },
+    opts?: { checked?: boolean; minutes?: number | null; originalText?: string },
   ): Promise<string>
   carryOverTasks(
     projectName: string,
     dateStr: string,
-    items: Array<{ text: string; priority: TaskPriority; fromLabel: string }>,
+    items: Array<{ text: string; priority: TaskPriority; fromLabel: string; sourceDate: string; sourceLineIndex: number }>,
   ): Promise<string>
   addTask(
     projectName: string,
@@ -192,7 +210,7 @@ async function readUtf8IfExists(p: string): Promise<string | null> {
   }
 }
 
-function sanitizeSegment(name: string): string {
+export function sanitizeSegment(name: string): string {
   const cleaned = name.trim().replace(/[<>:"/\\|?*\x00-\x1F]/g, '')
   if (!cleaned || cleaned === '.' || cleaned === '..') {
     throw new Error(`非法名称：${name}`)
@@ -802,7 +820,7 @@ async function scanRawEntries(rootDir: string): Promise<RawEntrySummary[]> {
 async function readGitStatus(rootDir: string): Promise<{ isRepo: boolean; dirtyCount: number }> {
   if (!(await exists(join(rootDir, '.git')))) return { isRepo: false, dirtyCount: 0 }
   try {
-    const { stdout } = await execFileAsync('git', ['status', '--porcelain'], {
+    const { stdout } = await execFileAsync('git', ['status', '--porcelain', '--', '.', ':(exclude,icase,glob)[.]agent/**'], {
       cwd: rootDir,
       windowsHide: true,
     })
@@ -826,13 +844,29 @@ export function createLifeWikiEngine(
   async function readVaultFile(relPath: string): Promise<{ relPath: string; content: string }> {
     const { absPath, normalizedRel } = resolveVaultPath(rootDir, relPath)
     const content = await readFile(absPath, 'utf8')
+    if (options.lineGuard && resolveVaultPath(rootDir, options.lineGuard.relPath).normalizedRel === normalizedRel && splitLines(content).lines[options.lineGuard.index] !== options.lineGuard.rawLine) {
+      throw Object.assign(new Error('条目已被修改或移动，请刷新页面后重试'), { statusCode: 409 })
+    }
     return { relPath: normalizedRel, content }
   }
 
-  async function writeVaultFile(relPath: string, content: string): Promise<void> {
+  async function writeVaultFile(relPath: string, content: string, expectedContent?: string): Promise<void> {
     const { absPath } = resolveVaultPath(rootDir, relPath)
     await mkdir(dirname(absPath), { recursive: true })
-    await writeFile(absPath, content, 'utf8')
+    const tempPath = join(dirname(absPath), '.life-wiki-' + randomUUID() + '.tmp')
+    try {
+      const previousMode = await stat(absPath).then(info => info.mode, (error: NodeJS.ErrnoException) => {
+        if (error.code !== 'ENOENT') throw error
+        return undefined
+      })
+      await writeFile(tempPath, content, { flag: 'wx', encoding: 'utf8', mode: previousMode })
+      if (expectedContent !== undefined && (await readUtf8IfExists(absPath)) !== expectedContent) {
+        throw Object.assign(new Error('文件已被修改。请保留草稿，对照最新原文再保存。'), { statusCode: 409 })
+      }
+      await rename(tempPath, absPath)
+    } finally {
+      await rm(tempPath, { force: true })
+    }
   }
 
   async function readBinaryFile(relPath: string): Promise<{ buffer: Buffer; mime: string }> {
@@ -896,20 +930,7 @@ export function createLifeWikiEngine(
     if (!(await exists(join(rootDir, revRel)))) {
       await writeVaultFile(
         revRel,
-        [
-          '---',
-          'status: draft',
-          '---',
-          '',
-          '## 本周进展',
-          '',
-          '本周投入：0 小时',
-          '',
-          '## 问题与反思',
-          '',
-          '## 下周重点',
-          '',
-        ].join('\n'),
+        EMPTY_REVIEW,
       )
     }
 
@@ -954,6 +975,7 @@ export function createLifeWikiEngine(
     const tasksDirAbs = join(rootDir, tasksDirRel)
     const taskFiles: TaskFileSummary[] = []
     let todayParsed: ReturnType<typeof parseTaskFile> | null = null
+    const renamedRecurring = new Set<string>()
     let todayExists = false
     let priorTaskFile: { date: string; relPath: string; tasks: TaskItem[] } | null = null
     let weekDone = 0
@@ -985,6 +1007,9 @@ export function createLifeWikiEngine(
         if (!archived && fileDate === dateStr) {
           todayExists = true
           todayParsed = parsed
+          for (const match of raw.matchAll(/^<!-- life-wiki:recurring (\S+) -->\r?$/gm)) {
+            renamedRecurring.add(match[1]!)
+          }
         } else if (!archived && !priorTaskFile && fileDate < dateStr) {
           const daysAgo = diffDays(fileDate, dateStr)
           if (daysAgo !== null && daysAgo <= 7) {
@@ -1073,7 +1098,7 @@ export function createLifeWikiEngine(
         logs: todayParsed?.logs ?? [],
         reflections: todayParsed?.reflections ?? [],
         totalMinutes: todayParsed?.totalMinutes ?? 0,
-        recurringTasks,
+        recurringTasks: recurringTasks.filter(t => !renamedRecurring.has(encodeURIComponent(taskMatchKey(t.text)))),
         carryOverTasks,
       })
     }
@@ -1133,7 +1158,7 @@ export function createLifeWikiEngine(
     }
   }
 
-  async function getSnapshot(dateStrInput?: string, weekStrInput?: string): Promise<BoardSnapshot> {
+  async function getSnapshot(dateStrInput?: string, weekStrInput?: string, includeKnowledge = true): Promise<BoardSnapshot> {
     const current = now()
     const dateStr = dateStrInput ?? formatLocalDate(current)
     const weekStr = weekStrInput ?? formatIsoWeek(new Date(`${dateStr}T00:00:00`))
@@ -1143,8 +1168,8 @@ export function createLifeWikiEngine(
       readAreas(rootDir),
       hasSampleDataMarker(rootDir),
       scanAllDiaries(rootDir),
-      scanWikiPages(rootDir),
-      scanRawEntries(rootDir),
+      includeKnowledge ? scanWikiPages(rootDir) : [],
+      includeKnowledge ? scanRawEntries(rootDir) : [],
       readGitStatus(rootDir),
     ])
 
@@ -1429,7 +1454,7 @@ export function createLifeWikiEngine(
       '任务',
       `- [ ] [${priorityToLabel(priority)}] ${cleaned}`,
     )
-    await writeVaultFile(relPath, updated)
+    await writeVaultFile(relPath, updated, content)
     return relPath
   }
 
@@ -1443,7 +1468,7 @@ export function createLifeWikiEngine(
       throw new Error('Target line is not an inbox checklist item')
     }
     lines.splice(lineIndex, 1)
-    await writeVaultFile('inbox.md', joinLines(lines, eol))
+    await writeVaultFile('inbox.md', joinLines(lines, eol), content)
   }
 
   return {
@@ -1464,7 +1489,7 @@ export function createLifeWikiEngine(
         throw new Error(`Invalid task line index: ${lineIndex}`)
       }
       lines[lineIndex] = toggleCheckboxLine(lines[lineIndex]!, minutes)
-      await writeVaultFile(relPath, joinLines(lines, eol))
+      await writeVaultFile(relPath, joinLines(lines, eol), content)
     },
 
     async setTaskMinutes(relPath, lineIndex, minutes) {
@@ -1474,7 +1499,7 @@ export function createLifeWikiEngine(
         throw new Error(`Invalid task line index: ${lineIndex}`)
       }
       lines[lineIndex] = setCheckboxMinutes(lines[lineIndex]!, minutes)
-      await writeVaultFile(relPath, joinLines(lines, eol))
+      await writeVaultFile(relPath, joinLines(lines, eol), content)
     },
 
     async setTaskPriority(relPath, lineIndex, priority) {
@@ -1484,7 +1509,7 @@ export function createLifeWikiEngine(
         throw new Error(`Invalid task line index: ${lineIndex}`)
       }
       lines[lineIndex] = setCheckboxPriority(lines[lineIndex]!, priority)
-      await writeVaultFile(relPath, joinLines(lines, eol))
+      await writeVaultFile(relPath, joinLines(lines, eol), content)
     },
 
     async updateTaskText(relPath, lineIndex, text) {
@@ -1494,7 +1519,7 @@ export function createLifeWikiEngine(
         throw new Error(`Invalid task line index: ${lineIndex}`)
       }
       lines[lineIndex] = setCheckboxText(lines[lineIndex]!, text)
-      await writeVaultFile(relPath, joinLines(lines, eol))
+      await writeVaultFile(relPath, joinLines(lines, eol), content)
     },
 
     async deleteTask(relPath, lineIndex) {
@@ -1507,7 +1532,7 @@ export function createLifeWikiEngine(
         throw new Error('Target line is not a task checklist item')
       }
       lines.splice(lineIndex, 1)
-      await writeVaultFile(relPath, joinLines(lines, eol))
+      await writeVaultFile(relPath, joinLines(lines, eol), content)
     },
 
     async setRecurringTask(projectName, text, priority, enabled) {
@@ -1530,7 +1555,7 @@ export function createLifeWikiEngine(
       } else {
         nextList = current.filter((it) => taskMatchKey(it.text) !== key)
       }
-      await writeVaultFile(homeRel, updateRecurringTasksSection(content, nextList))
+      await writeVaultFile(homeRel, updateRecurringTasksSection(content, nextList), content)
     },
 
     async materializeRecurringTask(projectName, text, priority, dateStr, opts) {
@@ -1542,6 +1567,15 @@ export function createLifeWikiEngine(
       const key = taskMatchKey(clean)
       const existing = parsed.tasks.find((t) => taskMatchKey(t.text) === key)
 
+      const saveMaterialized = async (next: string) => {
+        const oldKey = opts?.originalText && taskMatchKey(opts.originalText)
+        if (oldKey && oldKey !== key) {
+          const marker = '<!-- life-wiki:recurring ' + encodeURIComponent(oldKey) + ' -->'
+          if (!splitLines(next).lines.includes(marker)) next = appendLineToSection(next, '任务', marker)
+        }
+        await writeVaultFile(relPath, next, content)
+      }
+
       if (existing) {
         const { lines, eol } = splitLines(content)
         let line = lines[existing.lineIndex]!
@@ -1551,7 +1585,7 @@ export function createLifeWikiEngine(
           line = setCheckboxMinutes(line, opts.minutes)
         }
         lines[existing.lineIndex] = line
-        await writeVaultFile(relPath, joinLines(lines, eol))
+        await saveMaterialized(joinLines(lines, eol))
         return relPath
       }
 
@@ -1561,11 +1595,25 @@ export function createLifeWikiEngine(
           ? `（${Math.round(opts.minutes)} min）`
           : ''
       const newLine = `- [${checkMark}] [${priorityToLabel(priority)}] ${clean}${minsSuffix}`
-      await writeVaultFile(relPath, appendLineToSection(content, '任务', newLine))
+      await saveMaterialized(appendLineToSection(content, '任务', newLine))
       return relPath
     },
 
     async carryOverTasks(projectName, dateStr, items) {
+      const sourceFiles = new Map<string, TaskItem[]>()
+      for (const item of items) {
+        const age = diffDays(item.sourceDate, dateStr)
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(item.sourceDate) || age === null || age < 1 || age > 7)
+          throw new Error('顺延来源日期已失效，请刷新')
+        if (!sourceFiles.has(item.sourceDate)) {
+          const source = await readVaultFile('projects/' + sanitizeSegment(projectName) + '/01_tasks/' + item.sourceDate + '.md')
+          sourceFiles.set(item.sourceDate, parseTaskFile(source.content).tasks)
+        }
+        const task = sourceFiles.get(item.sourceDate)!.find(t => t.lineIndex === item.sourceLineIndex)
+        if (!task || task.checked || taskMatchKey(task.text) !== taskMatchKey(item.text) ||
+            task.priority !== item.priority || (task.fromDate ?? item.sourceDate.slice(5)) !== item.fromLabel)
+          throw new Error('来源任务已变更，请刷新后再顺延')
+      }
       const validItems = items
         .map((it) => ({
           clean: stripTaskFromDate(
@@ -1580,7 +1628,8 @@ export function createLifeWikiEngine(
       if (validItems.length === 0) throw new Error('没有可顺延的任务')
 
       const relPath = await createTaskFile(projectName, dateStr)
-      let { content } = await readVaultFile(relPath)
+      const base = (await readVaultFile(relPath)).content
+      let content = base
       const existingKeys = new Set(parseTaskFile(content).tasks.map((t) => taskMatchKey(t.text)))
 
       for (const item of validItems) {
@@ -1590,13 +1639,13 @@ export function createLifeWikiEngine(
         const line = `- [ ] [${priorityToLabel(item.priority)}] ${item.clean}（来自 ${item.fromLabel}）`
         content = appendLineToSection(content, '任务', line)
       }
-      await writeVaultFile(relPath, content)
+      await writeVaultFile(relPath, content, base)
       return relPath
     },
 
     async updateTaskFileStatus(relPath, status) {
       const { content } = await readVaultFile(relPath)
-      await writeVaultFile(relPath, updateFrontmatterFields(content, { status }))
+      await writeVaultFile(relPath, updateFrontmatterFields(content, { status }), content)
     },
 
     async appendTaskEntry(relPath, section, text) {
@@ -1605,7 +1654,7 @@ export function createLifeWikiEngine(
       const { content } = await readVaultFile(relPath)
       const heading = section === 'log' ? '日志' : '反思'
       const line = cleaned.startsWith('- ') ? cleaned : `- ${cleaned}`
-      await writeVaultFile(relPath, appendLineToSection(content, heading, line))
+      await writeVaultFile(relPath, appendLineToSection(content, heading, line), content)
     },
 
     async promoteIdeaToProject(ideaName, opts) {
@@ -1650,8 +1699,18 @@ export function createLifeWikiEngine(
       updated = replaceSectionBody(updated, '判断', [
         `不做：${reason?.trim() || '经评估暂不值得投入'}。（${today}）`,
       ])
-      const archiveRel = `projects/99_archives/${safe}.md`
-      await writeVaultFile(archiveRel, updated)
+      await mkdir(resolveVaultPath(rootDir, 'projects/99_archives').absPath, { recursive: true })
+      let archiveRel = ''
+      for (let number = 1; ; number += 1) {
+        const suffix = number === 1 ? '' : ' (' + number + ')'
+        archiveRel = 'projects/99_archives/' + safe + suffix + '.md'
+        try {
+          await writeFile(resolveVaultPath(rootDir, archiveRel).absPath, updated, { flag: 'wx' })
+          break
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err
+        }
+      }
       const { absPath: oldAbs } = resolveVaultPath(rootDir, oldRel)
       const { rm } = await import('node:fs/promises')
       await rm(oldAbs, { force: true })
@@ -1769,7 +1828,7 @@ export function createLifeWikiEngine(
         throw new Error(`Invalid plan line index: ${lineIndex}`)
       }
       lines[lineIndex] = toggleCheckboxLine(lines[lineIndex]!)
-      await writeVaultFile(relPath, joinLines(lines, eol))
+      await writeVaultFile(relPath, joinLines(lines, eol), content)
     },
 
     async addPlanItem(projectName, text) {
@@ -1818,7 +1877,7 @@ export function createLifeWikiEngine(
         throw new Error(`Invalid inbox line index: ${lineIndex}`)
       }
       lines[lineIndex] = toggleCheckboxLine(lines[lineIndex]!)
-      await writeVaultFile('inbox.md', joinLines(lines, eol))
+      await writeVaultFile('inbox.md', joinLines(lines, eol), content)
     },
 
     async inboxToIdea(lineIndex, titleOverride) {
@@ -1902,7 +1961,15 @@ export function createLifeWikiEngine(
         '1. ',
         '',
       ].join('\n')
-      await writeVaultFile(relPath, body)
+      const { absPath } = resolveVaultPath(rootDir, relPath)
+      await mkdir(dirname(absPath), { recursive: true })
+      try {
+        await writeFile(absPath, body, { encoding: 'utf8', flag: 'wx' })
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err
+        const existing = await readFile(absPath, 'utf8')
+        if (existing.replace(/\r\n/g, '\n') === EMPTY_REVIEW) await writeVaultFile(relPath, body, existing)
+      }
       return relPath
     },
 
@@ -2033,8 +2100,11 @@ export function createLifeWikiEngine(
       if (status.dirtyCount === 0) {
         return { committed: false, summary: '没有待提交的改动' }
       }
+      const { stdout: stagedBotFiles } = await execFileAsync('git',
+        ['diff', '--cached', '--name-only', '--', ':(icase).agent'], { cwd: rootDir, windowsHide: true })
+      if (stagedBotFiles.trim()) throw new Error('暂存区包含 DSH 程序数据，请先从暂存区移除后再提交快照')
       const msg = message?.trim() || `[Life Wiki] 手动提交快照 (${formatLocalDate(now())})`
-      await execFileAsync('git', ['add', '-A'], { cwd: rootDir, windowsHide: true })
+      await execFileAsync('git', ['add', '-A', '--', '.', ':(exclude,icase,glob)[.]agent/**'], { cwd: rootDir, windowsHide: true })
       await execFileAsync('git', ['commit', '-m', msg], { cwd: rootDir, windowsHide: true })
       const { stdout } = await execFileAsync('git', ['rev-parse', '--short', 'HEAD'], {
         cwd: rootDir,

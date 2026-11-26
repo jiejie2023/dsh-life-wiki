@@ -520,16 +520,18 @@ export function ProjectReviewPanel({
 
   const persistNow = async (nextDraft: ReviewDraft) => {
     if (!selectedSummary || latestRawRef.current === null) return
-    const nextMd = applyReviewSections(latestRawRef.current, nextDraft)
+    const base = latestRawRef.current
+    const nextMd = applyReviewSections(base, nextDraft)
     dirtyRef.current = false
     if (nextMd === latestRawRef.current) return
-    latestRawRef.current = nextMd
-    setRawContent(nextMd)
     setSaving(true)
     try {
-      await onRunAction(async () => {
-        await api.writeFile(selectedSummary.relPath, nextMd)
+      const saved = await onRunAction(async () => {
+        await api.writeFile(selectedSummary.relPath, nextMd, base)
+        latestRawRef.current = nextMd
+        setRawContent(nextMd)
       })
+      if (!saved) dirtyRef.current = true
     } finally {
       setSaving(false)
     }

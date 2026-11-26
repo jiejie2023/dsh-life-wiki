@@ -23,6 +23,7 @@ export function SettingsModal({
 }: SettingsModalProps) {
   const [areas, setAreas] = useState<string[]>(snapshot.areas)
   const [newArea, setNewArea] = useState('')
+  const [cleanupMessage, setCleanupMessage] = useState('')
   const [confirmClear, setConfirmClear] = useState(false)
 
   const areasChanged = JSON.stringify(areas) !== JSON.stringify(snapshot.areas)
@@ -134,6 +135,7 @@ export function SettingsModal({
           )}
 
           {/* Sample Data Cleanup */}
+          {cleanupMessage && <p role="status">{cleanupMessage}</p>}
           {snapshot.hasSampleData && (
             <div
               className="lw-between"
@@ -156,10 +158,11 @@ export function SettingsModal({
                     onClick={() =>
                       void onRunAction(
                         async () => {
-                          await api.clearSampleData()
+                          const result = await api.clearSampleData()
+                          setCleanupMessage(`已清理 ${result.removedCount} 个示例文件，保留 ${result.skippedCount} 个文件。`)
                           setConfirmClear(false)
                         },
-                        { toast: '已清空示例数据' },
+
                       )
                     }
                   >

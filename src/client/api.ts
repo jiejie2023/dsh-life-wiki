@@ -10,6 +10,8 @@ import type {
   VaultSettings,
 } from '../shared/types.ts'
 
+let displayedVault: string | null = null
+export function bindDisplayedVault(root: string | null) { displayedVault = root }
 const API_BASE = '/api/life-wiki'
 
 interface ApiEnvelope<T> {
@@ -37,7 +39,7 @@ async function parseEnvelope<T>(res: Response): Promise<T> {
   return parsed.data as T
 }
 
-async function apiGet<T>(path: string, params?: Record<string, string | undefined>): Promise<T> {
+async function apiGet<T>(path: string, params?: Record<string, string | undefined>, vault = displayedVault): Promise<T> {
   const query = new URLSearchParams()
   if (params) {
     for (const [k, v] of Object.entries(params)) {
@@ -47,6 +49,7 @@ async function apiGet<T>(path: string, params?: Record<string, string | undefine
   const qs = query.toString()
   const res = await fetch(`${API_BASE}${path}${qs ? `?${qs}` : ''}`, {
     method: 'GET',
+    headers: vault ? { 'x-life-wiki-vault': encodeURIComponent(vault) } : {},
     credentials: 'same-origin',
   })
   return parseEnvelope<T>(res)
@@ -59,6 +62,7 @@ async function apiPost<T>(path: string, body: Record<string, unknown> = {}): Pro
     headers: {
       'content-type': 'application/json',
       'x-life-wiki': '1',
+      'x-life-wiki-vault': encodeURIComponent(displayedVault ?? ''),
     },
     body: JSON.stringify(body),
   })
@@ -66,7 +70,7 @@ async function apiPost<T>(path: string, body: Record<string, unknown> = {}): Pro
 }
 
 export function rawFileUrl(relPath: string): string {
-  return `${API_BASE}/file/raw?path=${encodeURIComponent(relPath)}`
+  return `${API_BASE}/file/raw?vault=${encodeURIComponent(displayedVault ?? '')}&path=${encodeURIComponent(relPath)}`
 }
 
 interface NativeDirectoryPicker {
@@ -109,28 +113,28 @@ export const api = {
   disconnectVault: () => apiPost<{ settings: VaultSettings }>('/vault/disconnect'),
   clearSampleData: () => apiPost<{ removedCount: number; skippedCount: number }>('/vault/clear-sample'),
 
-  getSnapshot: (date?: string, week?: string) =>
-    apiGet<BoardSnapshot>('/snapshot', { date, week }),
+  getSnapshot: (date?: string, week?: string, root: string | null = displayedVault, omitKnowledge = false) =>
+    apiGet<BoardSnapshot>('/snapshot', { date, week, knowledge: omitKnowledge ? 'omit' : undefined }, root),
 
   readFile: (relPath: string) =>
     apiGet<{ relPath: string; content: string }>('/file/read', { path: relPath }),
-  writeFile: (relPath: string, content: string) =>
-    apiPost<{ saved: boolean }>('/file/write', { path: relPath, content }),
+  writeFile: (relPath: string, content: string, expectedContent: string) =>
+    apiPost<{ saved: boolean }>('/file/write', { path: relPath, content, expectedContent }),
 
   createTaskFile: (projectName: string, date?: string) =>
     apiPost<{ relPath: string }>('/tasks/create', { projectName, date }),
   addTask: (projectName: string, text: string, date?: string, priority?: TaskPriority) =>
     apiPost<{ relPath: string }>('/tasks/add', { projectName, text, date, priority }),
-  toggleTask: (relPath: string, lineIndex: number, minutes?: number) =>
-    apiPost<{ updated: boolean }>('/tasks/toggle', { relPath, lineIndex, minutes }),
-  setTaskMinutes: (relPath: string, lineIndex: number, minutes: number | null) =>
-    apiPost<{ updated: boolean }>('/tasks/minutes', { relPath, lineIndex, minutes }),
-  setTaskPriority: (relPath: string, lineIndex: number, priority: TaskPriority) =>
-    apiPost<{ updated: boolean }>('/tasks/priority', { relPath, lineIndex, priority }),
-  updateTaskText: (relPath: string, lineIndex: number, text: string) =>
-    apiPost<{ updated: boolean }>('/tasks/text', { relPath, lineIndex, text }),
-  deleteTask: (relPath: string, lineIndex: number) =>
-    apiPost<{ updated: boolean }>('/tasks/delete', { relPath, lineIndex }),
+  toggleTask: (relPath: string, lineIndex: number, expectedLine: string, minutes?: number) =>
+    apiPost<{ updated: boolean }>('/tasks/toggle', { relPath, lineIndex, expectedLine, minutes }),
+  setTaskMinutes: (relPath: string, lineIndex: number, expectedLine: string, minutes: number | null) =>
+    apiPost<{ updated: boolean }>('/tasks/minutes', { relPath, lineIndex, expectedLine, minutes }),
+  setTaskPriority: (relPath: string, lineIndex: number, expectedLine: string, priority: TaskPriority) =>
+    apiPost<{ updated: boolean }>('/tasks/priority', { relPath, lineIndex, expectedLine, priority }),
+  updateTaskText: (relPath: string, lineIndex: number, expectedLine: string, text: string) =>
+    apiPost<{ updated: boolean }>('/tasks/text', { relPath, lineIndex, expectedLine, text }),
+  deleteTask: (relPath: string, lineIndex: number, expectedLine: string) =>
+    apiPost<{ updated: boolean }>('/tasks/delete', { relPath, lineIndex, expectedLine }),
   setRecurringTask: (
     projectName: string,
     text: string,
@@ -142,7 +146,7 @@ export const api = {
     text: string,
     priority: TaskPriority,
     date?: string,
-    opts?: { checked?: boolean; minutes?: number | null },
+    opts?: { checked?: boolean; minutes?: number | null; originalText?: string },
   ) =>
     apiPost<{ relPath: string }>('/tasks/materialize-recurring', {
       projectName,
@@ -154,7 +158,7 @@ export const api = {
   carryOverTasks: (
     projectName: string,
     date: string,
-    items: Array<{ text: string; priority: TaskPriority; fromLabel: string }>,
+    items: Array<{ text: string; priority: TaskPriority; fromLabel: string; sourceDate: string; sourceLineIndex: number }>,
   ) => apiPost<{ relPath: string }>('/tasks/carry-over', { projectName, date, items }),
   updateTaskStatus: (relPath: string, status: TaskFileStatus) =>
     apiPost<{ updated: boolean }>('/tasks/status', { relPath, status }),
@@ -192,21 +196,21 @@ export const api = {
       goal?: string
     },
   ) => apiPost<{ updated: boolean }>('/project/meta', { projectName, ...patch }),
-  togglePlanItem: (projectName: string, lineIndex: number) =>
-    apiPost<{ updated: boolean }>('/project/plan/toggle', { projectName, lineIndex }),
+  togglePlanItem: (projectName: string, lineIndex: number, expectedLine: string) =>
+    apiPost<{ updated: boolean }>('/project/plan/toggle', { projectName, lineIndex, expectedLine }),
   addPlanItem: (projectName: string, text: string) =>
     apiPost<{ updated: boolean }>('/project/plan/add', { projectName, text }),
 
   addInboxItem: (text: string, date?: string) =>
     apiPost<{ updated: boolean }>('/inbox/add', { text, date }),
-  toggleInboxItem: (lineIndex: number) =>
-    apiPost<{ updated: boolean }>('/inbox/toggle', { lineIndex }),
-  deleteInboxItem: (lineIndex: number) =>
-    apiPost<{ updated: boolean }>('/inbox/delete', { lineIndex }),
-  inboxToIdea: (lineIndex: number, title?: string) =>
-    apiPost<{ relPath: string }>('/inbox/to-idea', { lineIndex, title }),
-  inboxToTask: (lineIndex: number, projectName: string, date?: string) =>
-    apiPost<{ relPath: string }>('/inbox/to-task', { lineIndex, projectName, date }),
+  toggleInboxItem: (lineIndex: number, expectedLine: string) =>
+    apiPost<{ updated: boolean }>('/inbox/toggle', { lineIndex, expectedLine }),
+  deleteInboxItem: (lineIndex: number, expectedLine: string) =>
+    apiPost<{ updated: boolean }>('/inbox/delete', { lineIndex, expectedLine }),
+  inboxToIdea: (lineIndex: number, expectedLine: string, title?: string) =>
+    apiPost<{ relPath: string }>('/inbox/to-idea', { lineIndex, expectedLine, title }),
+  inboxToTask: (lineIndex: number, expectedLine: string, projectName: string, date?: string) =>
+    apiPost<{ relPath: string }>('/inbox/to-task', { lineIndex, expectedLine, projectName, date }),
 
   generateWeeklyReview: (projectName: string, week?: string) =>
     apiPost<{ relPath: string }>('/reviews/generate', { projectName, week }),

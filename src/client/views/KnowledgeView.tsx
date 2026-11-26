@@ -221,7 +221,7 @@ export function KnowledgeView({
     return () => {
       alive = false
     }
-  }, [activeDocRelPath, snapshot])
+  }, [activeDocRelPath])
 
   const handleSaveWikiInline = async () => {
     if (!activeDetail || activeDetail.kind !== 'wiki' || savingWiki) return
@@ -229,7 +229,7 @@ export function KnowledgeView({
     try {
       await onRunAction(
         async () => {
-          await api.writeFile(activeDetail.relPath, wikiEditDraft)
+          await api.writeFile(activeDetail.relPath, wikiEditDraft, docState?.content ?? '')
           setDocState({ path: activeDetail.relPath, content: wikiEditDraft })
           setEditingWiki(false)
         },

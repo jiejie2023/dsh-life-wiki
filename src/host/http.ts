@@ -3,7 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { clearSampleData, initializeVault, inspectDirectory } from '../core/scaffold.ts'
-import { createLifeWikiEngine, type LifeWikiEngine } from '../core/vault.ts'
+import { createLifeWikiEngine, sanitizeSegment, type LifeWikiEngine } from '../core/vault.ts'
 import type {
   DirectoryBrowseResult,
   ProjectStatus,
@@ -77,13 +77,13 @@ function validateOrigin(req: IncomingMessage, trustedHosts: string[]): string | 
   return null
 }
 
-function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+function readJsonBody(req: IncomingMessage, maxBytes: number): Promise<Record<string, unknown>> {
   return new Promise((resolvePromise, reject) => {
     let size = 0
     const chunks: Buffer[] = []
     req.on('data', (chunk: Buffer) => {
       size += chunk.length
-      if (size > MAX_BODY_BYTES) {
+      if (size > maxBytes) {
         reject(new Error('Request body too large'))
         req.destroy()
         return
@@ -132,14 +132,14 @@ export function createHttpHandler(
     return next
   }
 
-  const requireEngine = (): LifeWikiEngine => {
+  const requireEngine = (lineGuard?: { index: number; rawLine: string; relPath: string }): LifeWikiEngine => {
     const dir = deps.settings.get().dataDir
     if (!dir) {
       const err = new Error('尚未选择本地知识库目录') as Error & { statusCode?: number }
       err.statusCode = 409
       throw err
     }
-    return createLifeWikiEngine(dir, { now: deps.now })
+    return createLifeWikiEngine(dir, { now: deps.now, lineGuard })
   }
 
   return async (req, res) => {
@@ -154,7 +154,15 @@ export function createHttpHandler(
       const url = new URL(req.url ?? '/', 'http://localhost')
       const path = url.pathname.replace(/\/+$/, '')
 
+      const encodedRoot = req.headers['x-life-wiki-vault']
+      const expectedRoot = typeof encodedRoot === 'string' ? decodeURIComponent(encodedRoot) : url.searchParams.get('vault')
+      const assertVault = () => {
+        if (!expectedRoot || expectedRoot !== deps.settings.get().dataDir) {
+          throw Object.assign(new Error('知识库已切换，请重新打开目标库再保存'), { statusCode: 409 })
+        }
+      }
       if (req.method === 'GET') {
+        if (expectedRoot && !path.endsWith('/settings') && !path.includes('/fs/')) assertVault()
         if (path === '/api/life-wiki/settings') {
           sendJson(res, 200, { ok: true, data: deps.settings.get() })
           return
@@ -176,7 +184,7 @@ export function createHttpHandler(
         if (path === '/api/life-wiki/snapshot') {
           const date = url.searchParams.get('date') || undefined
           const week = url.searchParams.get('week') || undefined
-          const data = await requireEngine().getSnapshot(date, week)
+          const data = await requireEngine().getSnapshot(date, week, url.searchParams.get('knowledge') !== 'omit')
           sendJson(res, 200, { ok: true, data })
           return
         }
@@ -218,7 +226,7 @@ export function createHttpHandler(
         return
       }
 
-      const body = await readJsonBody(req)
+      const body = await readJsonBody(req, path.endsWith('/file/write') ? MAX_BODY_BYTES * 2 : MAX_BODY_BYTES)
 
       const data = await enqueueMutation(async () => {
         // Vault-level setup routes (allowed before dataDir is set)
@@ -255,13 +263,31 @@ export function createHttpHandler(
           return { settings: nextSettings }
         }
 
-        const engine = requireEngine()
+        assertVault()
+        let lineGuard: { index: number; rawLine: string; relPath: string } | undefined
+        const rowRoutes = ['/tasks/toggle', '/tasks/minutes', '/tasks/priority', '/tasks/text', '/tasks/delete',
+          '/project/plan/toggle', '/inbox/toggle', '/inbox/delete', '/inbox/to-idea', '/inbox/to-task']
+        if (rowRoutes.includes(path.slice('/api/life-wiki'.length))) {
+          if (!Number.isSafeInteger(body.lineIndex) || Number(body.lineIndex) < 0) throw new Error('条目位置无效，请刷新')
+          if (typeof body.expectedLine !== 'string') throw new Error('请刷新后重新选择条目')
+          const safeProject = path.includes('/plan/')
+            ? sanitizeSegment(String(body.projectName ?? ''))
+            : ''
+          const relPath = path.includes('/inbox/')
+            ? 'inbox.md'
+            : path.includes('/plan/')
+              ? `projects/${safeProject}/${safeProject}.md`
+              : String(body.relPath)
+          lineGuard = { index: Number(body.lineIndex), rawLine: body.expectedLine, relPath }
+        }
+        const engine = requireEngine(lineGuard)
         switch (path) {
           case '/api/life-wiki/vault/clear-sample':
             return clearSampleData(engine.rootDir)
 
           case '/api/life-wiki/file/write':
-            await engine.writeFile(String(body.path ?? ''), String(body.content ?? ''))
+            if (typeof body.expectedContent !== 'string') throw new Error('请重新打开原文再保存')
+            await engine.writeFile(String(body.path ?? ''), String(body.content ?? ''), body.expectedContent)
             return { saved: true }
 
           case '/api/life-wiki/tasks/create':
@@ -333,6 +359,7 @@ export function createHttpHandler(
                 validP,
                 typeof body.date === 'string' ? body.date : undefined,
                 {
+                  originalText: typeof body.originalText === 'string' ? body.originalText : undefined,
                   checked: typeof body.checked === 'boolean' ? body.checked : undefined,
                   minutes:
                     typeof body.minutes === 'number' || body.minutes === null
@@ -353,6 +380,8 @@ export function createHttpHandler(
                 text: String(obj.text ?? ''),
                 priority: validP,
                 fromLabel: String(obj.fromLabel ?? ''),
+                sourceDate: String(obj.sourceDate ?? ''),
+                sourceLineIndex: Number(obj.sourceLineIndex),
               }
             })
             return {

@@ -191,11 +191,12 @@ function WeekReviewCard({ metric, onOpenFile, onRunAction }: WeekReviewCardProps
     const nextMd = applyReviewSections(base, nextDraft)
     dirtyRef.current = false
     if (nextMd === base) return
-    latestRawRef.current = nextMd
-    setRawContent(nextMd)
-    await onRunAction(async () => {
-      await api.writeFile(relPath, nextMd)
+    const saved = await onRunAction(async () => {
+      await api.writeFile(relPath, nextMd, base)
+      latestRawRef.current = nextMd
+      setRawContent(nextMd)
     })
+    if (!saved) dirtyRef.current = true
   }
 
   const commitDraft = (next: ReviewDraft, immediate = false) => {

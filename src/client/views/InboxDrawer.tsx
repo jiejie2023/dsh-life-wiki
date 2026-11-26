@@ -37,8 +37,7 @@ export function InboxDrawer({
     e.preventDefault()
     const text = newText.trim()
     if (!text) return
-    setNewText('')
-    await onRunAction(() => api.addInboxItem(text, selectedDate), {
+    const saved = await onRunAction(() => api.addInboxItem(text, selectedDate), {
       optimistic: (prev) => ({
         ...prev,
         inbox: {
@@ -50,10 +49,11 @@ export function InboxDrawer({
         },
       }),
     })
+    if (saved) setNewText(value => value.trim() === text ? '' : value)
   }
 
   const handleToggle = async (lineIndex: number) => {
-    await onRunAction(() => api.toggleInboxItem(lineIndex), {
+    await onRunAction(() => api.toggleInboxItem(lineIndex, snapshot.inbox.items.find(i => i.lineIndex === lineIndex)?.rawLine ?? ''), {
       optimistic: (prev) => ({
         ...prev,
         inbox: {
@@ -67,7 +67,7 @@ export function InboxDrawer({
   }
 
   const handleDelete = async (lineIndex: number) => {
-    await onRunAction(() => api.deleteInboxItem(lineIndex), {
+    await onRunAction(() => api.deleteInboxItem(lineIndex, snapshot.inbox.items.find(i => i.lineIndex === lineIndex)?.rawLine ?? ''), {
       optimistic: (prev) => ({
         ...prev,
         inbox: {
@@ -141,7 +141,7 @@ export function InboxDrawer({
                         type="button"
                         className="lw-btn lw-btn-sm lw-btn-ghost"
                         onClick={() =>
-                          void onRunAction(() => api.inboxToIdea(item.lineIndex), {
+                          void onRunAction(() => api.inboxToIdea(item.lineIndex, item.rawLine), {
                             toast: '已转为想法',
                           })
                         }
@@ -197,7 +197,7 @@ export function InboxDrawer({
                         onClick={() =>
                           void onRunAction(
                             async () => {
-                              await api.inboxToTask(item.lineIndex, targetProject, selectedDate)
+                              await api.inboxToTask(item.lineIndex, item.rawLine, targetProject, selectedDate)
                               setTaskPickerLine(null)
                             },
                             { toast: `已转入「${targetProject}」` },

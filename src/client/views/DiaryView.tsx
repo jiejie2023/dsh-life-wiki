@@ -205,12 +205,17 @@ export function DiaryView({
     return Array.from(map.entries())
   }, [visibleEntries])
 
+  const submittingDiary = useRef(false)
   const handleSubmit = async (e?: React.FormEvent) => {
     e?.preventDefault()
     const trimmed = draft.trim()
-    if (!trimmed) return
-    setDraft('')
-    await onRunAction(() => api.appendDiary(trimmed, writeDate))
+    if (!trimmed || submittingDiary.current) return
+    submittingDiary.current = true
+    try {
+      if (await onRunAction(() => api.appendDiary(trimmed, writeDate))) {
+        setDraft(value => value.trim() === trimmed ? '' : value)
+      }
+    } finally { submittingDiary.current = false }
   }
 
   // Month stepping logic when filtered to a specific month

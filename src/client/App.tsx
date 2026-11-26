@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import type { BoardSnapshot, VaultSettings } from '../shared/types.ts'
-import { api } from './api.ts'
+import { api, bindDisplayedVault } from './api.ts'
 import {
   IconChevronDown,
   IconGit,
@@ -29,7 +29,7 @@ export type RunActionFn = (
     optimistic?: (prev: BoardSnapshot) => BoardSnapshot
     reloadSettings?: boolean
   },
-) => Promise<void>
+) => Promise<boolean>
 
 function localTodayIso(): string {
   const d = new Date()
@@ -160,22 +160,35 @@ export function LifeWikiApp() {
   }, [drawerFile, inboxOpen, settingsOpen, vaultMenuOpen])
 
   const fetchSnapshot = useCallback(
-    async (dateArg: string, weekArg: string | undefined, withSettings: boolean) => {
+    async (dateArg: string, weekArg: string | undefined, withSettings: boolean, reuseKnowledge = false) => {
       const seq = ++fetchSeqRef.current
       try {
+        let root = snapshotRef.current?.vaultRoot ?? null
         if (withSettings) {
           const s = await api.getSettings()
           if (seq !== fetchSeqRef.current) return
           settingsLoadedRef.current = true
+          root = s.dataDir
           setSettings(s)
           if (!s.dataDir) {
+            bindDisplayedVault(null)
+            setDrawerFile(null)
             setSnapshot(null)
             setError(null)
             return
           }
         }
-        const snap = await api.getSnapshot(dateArg, weekArg)
+        const previous = snapshotRef.current
+        const known = reuseKnowledge && previous?.vaultRoot === root ? previous.knowledge : undefined
+        const snap = await api.getSnapshot(dateArg, weekArg, root, Boolean(known))
+        if (known && snap.vaultRoot === root) snap.knowledge = known
         if (seq !== fetchSeqRef.current) return
+        if (snapshotRef.current?.vaultRoot !== snap.vaultRoot) {
+          setDrawerFile(null)
+          setInboxOpen(false)
+          setSettingsOpen(false)
+        }
+        bindDisplayedVault(snap.vaultRoot)
         setSnapshot(snap)
         setError(null)
         if (!weekArg) setSelectedWeek(snap.reviewCenter.week)
@@ -201,16 +214,18 @@ export function LifeWikiApp() {
       }
       try {
         await action()
-        await fetchSnapshot(selectedDate, selectedWeek, Boolean(opts?.reloadSettings))
+        await fetchSnapshot(selectedDate, selectedWeek, Boolean(opts?.reloadSettings), activeTab !== 'knowledge' && !opts?.reloadSettings)
         if (opts?.toast) showToast(opts.toast)
+        return true
       } catch (err) {
         if (opts?.optimistic && prev) {
           setSnapshot(prev)
         }
         showToast(err instanceof Error ? err.message : String(err), true)
+        return false
       }
     },
-    [fetchSnapshot, selectedDate, selectedWeek, showToast],
+    [activeTab, fetchSnapshot, selectedDate, selectedWeek, showToast],
   )
 
   const handleCommitSnapshot = async () => {
@@ -356,6 +371,7 @@ export function LifeWikiApp() {
                   } else if (key === 'knowledge' && activeTab === 'knowledge') {
                     setKnowledgeResetSignal((n) => n + 1)
                   }
+                  if (key === 'knowledge') void fetchSnapshot(selectedDate, selectedWeek, false)
                   setActiveTab(key)
                 }}
               >
@@ -453,7 +469,7 @@ export function LifeWikiApp() {
           </div>
         </div>
       ) : snapshot ? (
-        <main className="lw-main">
+        <main key={snapshot.vaultRoot} className="lw-main">
           {activeTab === 'today' && (
             <TodayView
               snapshot={snapshot}

@@ -1,6 +1,7 @@
+import { createHash } from 'node:crypto'
 import { execFile } from 'node:child_process'
-import { access, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
-import { dirname, join, resolve } from 'node:path'
+import { access, lstat, mkdir, readdir, readFile, realpath, rm, rmdir, stat, writeFile } from 'node:fs/promises'
+import { dirname, join, relative, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
 import type { DirectoryInspection } from '../shared/types.ts'
 import { formatIsoWeek, formatLocalDate } from './markdown.ts'
@@ -12,12 +13,8 @@ export const DEFAULT_AREAS = ['工作', '学习', '生活', '人生方向'] as c
 export const SAMPLE_MARKER_FILE = 'system/.life-wiki-sample.json'
 
 interface SampleManifest {
-  projects: string[]
-  ideas: string[]
-  wikiPages: string[]
-  rawDirs: string[]
-  diaryFiles: string[]
-  inboxSnippets: string[]
+  files: Record<string, string>
+  lines: Record<string, string[]>
 }
 
 async function pathExists(p: string): Promise<boolean> {
@@ -29,10 +26,15 @@ async function pathExists(p: string): Promise<boolean> {
   }
 }
 
-async function writeIfMissing(absPath: string, content: string): Promise<void> {
-  if (await pathExists(absPath)) return
+async function writeIfMissing(absPath: string, content: string): Promise<boolean> {
   await mkdir(dirname(absPath), { recursive: true })
-  await writeFile(absPath, content, 'utf8')
+  try {
+    await writeFile(absPath, content, { flag: 'wx', encoding: 'utf8' })
+    return true
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'EEXIST') return false
+    throw err
+  }
 }
 
 export async function inspectDirectory(dirInput: string): Promise<DirectoryInspection> {
@@ -267,6 +269,7 @@ export async function initializeVault(
       '.obsidian/workspace*.json',
       '.obsidian/cache',
       '.trash/',
+      '.agent/',
       '.DS_Store',
       'Thumbs.db',
       'desktop.ini',
@@ -301,7 +304,7 @@ export async function initializeVault(
 
 ## 提议
 `
-  await writeIfMissing(join(rootDir, 'inbox.md'), inboxDefault)
+  const createdInbox = await writeIfMissing(join(rootDir, 'inbox.md'), inboxDefault)
 
   const wikiIndexDefault = options.withSample
     ? `# Wiki 目录
@@ -312,20 +315,20 @@ export async function initializeVault(
 
 此目录记录所有可复用的长期知识页。
 `
-  await writeIfMissing(join(rootDir, 'wiki/index.md'), wikiIndexDefault)
+  const createdIndex = await writeIfMissing(join(rootDir, 'wiki/index.md'), wikiIndexDefault)
   await writeIfMissing(
     join(rootDir, 'wiki/log.md'),
     `# Wiki 处理记录\n\n## ${today} setup | 初始化 Life Wiki 人生知识库\n\n建立标准四目录结构（projects / raw / wiki / system）与收件箱。\n`,
   )
 
-  if (options.withSample) {
-    const manifest: SampleManifest = {
-      projects: ['示例-搭建个人主页'],
-      ideas: ['示例-整理年度复盘清单.md'],
-      wikiPages: ['如何开始使用 Life Wiki.md'],
-      rawDirs: ['example-markdown-guide'],
-      diaryFiles: [`${yesterday}.md`],
-      inboxSnippets: ['[示例] 试试点右侧按钮', '[示例] 收集两篇本周想精读'],
+  if (options.withSample && !(await hasSampleDataMarker(rootDir))) {
+    const manifest: SampleManifest = { files: {}, lines: {} }
+    if (createdInbox) manifest.lines['inbox.md'] = inboxDefault.split('\n').filter(line => line.includes('[示例]'))
+    if (createdIndex) manifest.lines['wiki/index.md'] = wikiIndexDefault.split('\n').filter(line => line.startsWith('- ['))
+    const writeSample = async (path: string, content: string) => {
+      if (await writeIfMissing(path, content)) {
+        manifest.files[relative(rootDir, path).split(sep).join('/')] = createHash('sha256').update(content).digest('hex')
+      }
     }
 
     // Sample Project 1
@@ -334,7 +337,7 @@ export async function initializeVault(
     await mkdir(join(rootDir, p1, '02_resources'), { recursive: true })
     await mkdir(join(rootDir, p1, '03_reviews'), { recursive: true })
     await mkdir(join(rootDir, p1, '04_outputs'), { recursive: true })
-    await writeIfMissing(
+    await writeSample(
       join(rootDir, p1, '示例-搭建个人主页.md'),
       `---
 status: doing
@@ -379,7 +382,7 @@ deadline: ${formatLocalDate(new Date(now.getTime() + 14 * 86400_000))}
 **经验：** 
 `,
     )
-    await writeIfMissing(
+    await writeSample(
       join(rootDir, p1, `01_tasks/${today}.md`),
       `---
 status: doing
@@ -398,11 +401,11 @@ status: doing
 ## 反思
 `,
     )
-    await writeIfMissing(
+    await writeSample(
       join(rootDir, p1, '02_resources/resources.md'),
       `# 资料登记\n\n- [设计说明](../../../system/design.md)：参考“少即是多”原则精简首页内容\n`,
     )
-    await writeIfMissing(
+    await writeSample(
       join(rootDir, p1, `03_reviews/${week}.md`),
       `---
 status: draft
@@ -424,13 +427,13 @@ status: draft
 1. 补齐 3 个项目截图并完成首版上线
 `,
     )
-    await writeIfMissing(
+    await writeSample(
       join(rootDir, p1, '04_outputs/outputs.md'),
       `# 交付物登记\n\n- 个人主页首版：公开访问 · ${today} · doing\n`,
     )
 
     // Sample Idea
-    await writeIfMissing(
+    await writeSample(
       join(rootDir, 'projects/00_ideas/示例-整理年度复盘清单.md'),
       `---
 status: idea
@@ -471,7 +474,7 @@ deadline:
     )
 
     // Sample Diary
-    await writeIfMissing(
+    await writeSample(
       join(rootDir, `raw/me/diary/${yesterday}.md`),
       `---
 date: ${yesterday}
@@ -484,7 +487,7 @@ date: ${yesterday}
     )
 
     // Sample Wiki Page
-    await writeIfMissing(
+    await writeSample(
       join(rootDir, 'wiki/如何开始使用 Life Wiki.md'),
       `---
 title: 如何开始使用 Life Wiki
@@ -510,11 +513,11 @@ Life Wiki 把日常做事与长期知识沉淀放在同一个本地文件夹里�
 
     // Sample Raw Entry
     await mkdir(join(rootDir, 'raw/example-markdown-guide'), { recursive: true })
-    await writeIfMissing(
+    await writeSample(
       join(rootDir, 'raw/example-markdown-guide/README.md'),
       `# 示例原件｜Markdown 收藏说明\n\n\`raw/\` 用来存放不可变的原始资料（网页文章、PDF、开源仓库 README 等）。\n\n代码仓库支持按 **L1 轻收藏 / L2 防闭源冷备 / L3 实战二开** 三档记录在 \`SOURCE.md\` 中。\n`,
     )
-    await writeIfMissing(
+    await writeSample(
       join(rootDir, 'raw/example-markdown-guide/SOURCE.md'),
       `# 来源记录｜example-markdown-guide\n\n- 原始地址：https://github.com/example/markdown-guide\n- 获取日期：${today}\n- 版本：main\n- 说明：L1 轻收藏示例：仅留 README 与来源说明，不占本地体积。\n\n## 文件清单\n\n- \`README.md\`\n`,
     )
@@ -530,7 +533,7 @@ Life Wiki 把日常做事与长期知识沉淀放在同一个本地文件夹里�
   if (options.initGit && !(await pathExists(join(rootDir, '.git')))) {
     try {
       await execFileAsync('git', ['init'], { cwd: rootDir, windowsHide: true })
-      await execFileAsync('git', ['add', '-A'], { cwd: rootDir, windowsHide: true })
+      await execFileAsync('git', ['add', '-A', '--', '.', ':(exclude,icase,glob)[.]agent/**'], { cwd: rootDir, windowsHide: true })
       await execFileAsync('git', ['commit', '-m', '[Life Wiki] 初始化人生知识库'], {
         cwd: rootDir,
         windowsHide: true,
@@ -548,72 +551,69 @@ export async function hasSampleDataMarker(rootDir: string): Promise<boolean> {
   return pathExists(join(rootDir, SAMPLE_MARKER_FILE))
 }
 
-export async function clearSampleData(rootDirInput: string): Promise<{ removedCount: number }> {
-  const rootDir = resolve(rootDirInput)
+export async function clearSampleData(rootDirInput: string): Promise<{ removedCount: number; skippedCount: number }> {
+  const rootDir = await realpath(rootDirInput)
   const markerPath = join(rootDir, SAMPLE_MARKER_FILE)
-  const raw = await readFile(markerPath, 'utf8').catch(() => null)
-  if (!raw) return { removedCount: 0 }
-
-  const manifest = JSON.parse(raw) as SampleManifest
+  if (!(await pathExists(markerPath))) return { removedCount: 0, skippedCount: 0 }
+  const manifest = JSON.parse(await readFile(markerPath, 'utf8')) as SampleManifest
+  if (!manifest.files || !manifest.lines) {
+    throw new Error('此旧版示例没有原始文件校验记录。为保留个人内容，请手动整理示例。')
+  }
   let removedCount = 0
-
-  for (const proj of manifest.projects ?? []) {
-    const p = join(rootDir, 'projects', proj)
-    if (await pathExists(p)) {
-      await rm(p, { recursive: true, force: true })
-      removedCount += 1
+  let skippedCount = 0
+  const dirs = new Set<string>()
+  const protectedGroups = new Set<string>()
+  const groups = ['projects/示例-搭建个人主页', 'raw/example-markdown-guide']
+  // Keep a modified sample project usable, including its homepage and resource lists.
+  async function unchangedTree(group: string, rel = group): Promise<boolean> {
+    for (const entry of await readdir(join(rootDir, rel), { withFileTypes: true })) {
+      const child = rel + '/' + entry.name
+      if (entry.isSymbolicLink()) return false
+      if (entry.isDirectory()) {
+        if (!(await unchangedTree(group, child))) return false
+      } else if (!entry.isFile() || !manifest.files[child] ||
+          createHash('sha256').update(await readFile(join(rootDir, child))).digest('hex') !== manifest.files[child]) return false
+    }
+    return true
+  }
+  for (const group of groups) {
+    const path = join(rootDir, group)
+    if (await pathExists(path) && ((await realpath(path)) !== path || !(await unchangedTree(group)))) protectedGroups.add(group)
+  }
+  for (const [rel, digest] of Object.entries(manifest.files)) {
+    const group = groups.find(prefix => rel.startsWith(prefix + '/'))
+    const single = rel === 'projects/00_ideas/示例-整理年度复盘清单.md' ||
+      rel === 'wiki/如何开始使用 Life Wiki.md' || /^raw\/me\/diary\/\d{4}-\d{2}-\d{2}\.md$/.test(rel)
+    if ((!group && !single) || rel.split('/').some(part => !part || part === '.' || part === '..' || /[\\:]/.test(part))) continue
+    const path = join(rootDir, rel)
+    if (!(await pathExists(path))) continue
+    if ((group && protectedGroups.has(group)) || await realpath(path) !== path ||
+        !(await lstat(path)).isFile() || createHash('sha256').update(await readFile(path)).digest('hex') !== digest) {
+      skippedCount++
+      continue
+    }
+    await rm(path)
+    removedCount++
+    if (group) {
+      for (let dir = dirname(path); dir === join(rootDir, group) || dir.startsWith(join(rootDir, group) + sep); dir = dirname(dir)) dirs.add(dir)
     }
   }
-  for (const idea of manifest.ideas ?? []) {
-    const p = join(rootDir, 'projects', '00_ideas', idea)
-    if (await pathExists(p)) {
-      await rm(p, { force: true })
-      removedCount += 1
+  for (const dir of [...dirs].sort((a, b) => b.length - a.length)) {
+    try { await rmdir(dir) } catch (err) { if ((err as NodeJS.ErrnoException).code !== 'ENOTEMPTY') throw err }
+  }
+  for (const rel of ['inbox.md', 'wiki/index.md']) {
+    if (rel === 'wiki/index.md' && await pathExists(join(rootDir, 'wiki/如何开始使用 Life Wiki.md'))) continue
+    const path = join(rootDir, rel)
+    if (!manifest.lines[rel]?.length || !(await pathExists(path)) || await realpath(path) !== path) continue
+    const content = await readFile(path, 'utf8')
+    const lines = content.split(/\r?\n/)
+    for (const sample of manifest.lines[rel]!) {
+      const index = lines.indexOf(sample)
+      if (index >= 0) lines.splice(index, 1)
     }
+    const next = lines.join(content.includes('\r\n') ? '\r\n' : '\n')
+    if (next !== content) await writeFile(path, next, 'utf8')
   }
-  for (const page of manifest.wikiPages ?? []) {
-    const p = join(rootDir, 'wiki', page)
-    if (await pathExists(p)) {
-      await rm(p, { force: true })
-      removedCount += 1
-    }
-  }
-  for (const rawDir of manifest.rawDirs ?? []) {
-    const p = join(rootDir, 'raw', rawDir)
-    if (await pathExists(p)) {
-      await rm(p, { recursive: true, force: true })
-      removedCount += 1
-    }
-  }
-  for (const diary of manifest.diaryFiles ?? []) {
-    const p = join(rootDir, 'raw', 'me', 'diary', diary)
-    if (await pathExists(p)) {
-      await rm(p, { recursive: true, force: true })
-      removedCount += 1
-    }
-  }
-
-  // Remove sample lines from inbox.md and wiki/index.md without deleting user lines
-  const inboxPath = join(rootDir, 'inbox.md')
-  const inboxRaw = await readFile(inboxPath, 'utf8').catch(() => null)
-  if (inboxRaw && manifest.inboxSnippets?.length) {
-    const eol = inboxRaw.includes('\r\n') ? '\r\n' : '\n'
-    const filtered = inboxRaw
-      .split(/\r?\n/)
-      .filter((line) => !manifest.inboxSnippets.some((snip) => line.includes(snip)))
-    await writeFile(inboxPath, filtered.join(eol), 'utf8')
-  }
-
-  const indexPath = join(rootDir, 'wiki', 'index.md')
-  const indexRaw = await readFile(indexPath, 'utf8').catch(() => null)
-  if (indexRaw && manifest.wikiPages?.length) {
-    const eol = indexRaw.includes('\r\n') ? '\r\n' : '\n'
-    const filtered = indexRaw
-      .split(/\r?\n/)
-      .filter((line) => !manifest.wikiPages.some((page) => line.includes(page)))
-    await writeFile(indexPath, filtered.join(eol), 'utf8')
-  }
-
-  await rm(markerPath, { force: true })
-  return { removedCount }
+  await rm(markerPath)
+  return { removedCount, skippedCount }
 }

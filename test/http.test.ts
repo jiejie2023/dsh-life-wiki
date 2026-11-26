@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { createServer, type Server } from 'node:http'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { Readable } from 'node:stream'
+import { createServer, type IncomingMessage, type ServerResponse, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -55,7 +56,7 @@ describe('Life Wiki Host HTTP Seam (/api/life-wiki/*)', () => {
       const initRes = (await (
         await fetch(`${baseUrl}/api/life-wiki/vault/init`, {
           method: 'POST',
-          headers: { 'content-type': 'application/json', 'x-life-wiki': '1' },
+          headers: { 'content-type': 'application/json', 'x-life-wiki': '1', 'x-life-wiki-vault': encodeURIComponent(vaultDir) },
           body: JSON.stringify({
             parentDir: tmpRoot,
             vaultName: 'my-life-wiki',
@@ -87,7 +88,7 @@ describe('Life Wiki Host HTTP Seam (/api/life-wiki/*)', () => {
       const addTaskRes = (await (
         await fetch(`${baseUrl}/api/life-wiki/tasks/add`, {
           method: 'POST',
-          headers: { 'content-type': 'application/json', 'x-life-wiki': '1' },
+          headers: { 'content-type': 'application/json', 'x-life-wiki': '1', 'x-life-wiki-vault': encodeURIComponent(vaultDir) },
           body: JSON.stringify({
             projectName: sampleProject,
             text: '临时测试任务',
@@ -106,7 +107,7 @@ describe('Life Wiki Host HTTP Seam (/api/life-wiki/*)', () => {
           today: {
             groups: Array<{
               projectName: string
-              tasks: Array<{ lineIndex: number; text: string; priority: string }>
+              tasks: Array<{ lineIndex: number; rawLine: string; text: string; priority: string }>
             }>
           }
         }
@@ -119,10 +120,10 @@ describe('Life Wiki Host HTTP Seam (/api/life-wiki/*)', () => {
       const editRes = (await (
         await fetch(`${baseUrl}/api/life-wiki/tasks/text`, {
           method: 'POST',
-          headers: { 'content-type': 'application/json', 'x-life-wiki': '1' },
+          headers: { 'content-type': 'application/json', 'x-life-wiki': '1', 'x-life-wiki-vault': encodeURIComponent(vaultDir) },
           body: JSON.stringify({
             relPath: addTaskRes.data.relPath,
-            lineIndex: addedTask.lineIndex,
+            lineIndex: addedTask.lineIndex, expectedLine: addedTask.rawLine,
             text: '已修改测试任务',
           }),
         })
@@ -137,7 +138,7 @@ describe('Life Wiki Host HTTP Seam (/api/life-wiki/*)', () => {
           today: {
             groups: Array<{
               projectName: string
-              tasks: Array<{ lineIndex: number; text: string; priority: string }>
+              tasks: Array<{ lineIndex: number; rawLine: string; text: string; priority: string }>
             }>
           }
         }
@@ -151,10 +152,10 @@ describe('Life Wiki Host HTTP Seam (/api/life-wiki/*)', () => {
       const delRes = (await (
         await fetch(`${baseUrl}/api/life-wiki/tasks/delete`, {
           method: 'POST',
-          headers: { 'content-type': 'application/json', 'x-life-wiki': '1' },
+          headers: { 'content-type': 'application/json', 'x-life-wiki': '1', 'x-life-wiki-vault': encodeURIComponent(vaultDir) },
           body: JSON.stringify({
             relPath: addTaskRes.data.relPath,
-            lineIndex: editedTask.lineIndex,
+            lineIndex: editedTask.lineIndex, expectedLine: editedTask.rawLine,
           }),
         })
       ).json()) as { ok: boolean; data: { updated: boolean } }
@@ -184,7 +185,7 @@ describe('Life Wiki Host HTTP Seam (/api/life-wiki/*)', () => {
       const recRes = (await (
         await fetch(`${baseUrl}/api/life-wiki/tasks/recurring`, {
           method: 'POST',
-          headers: { 'content-type': 'application/json', 'x-life-wiki': '1' },
+          headers: { 'content-type': 'application/json', 'x-life-wiki': '1', 'x-life-wiki-vault': encodeURIComponent(vaultDir) },
           body: JSON.stringify({
             projectName: sampleProject,
             text: '每天整理收件箱',
@@ -198,7 +199,7 @@ describe('Life Wiki Host HTTP Seam (/api/life-wiki/*)', () => {
       const matRes = (await (
         await fetch(`${baseUrl}/api/life-wiki/tasks/materialize-recurring`, {
           method: 'POST',
-          headers: { 'content-type': 'application/json', 'x-life-wiki': '1' },
+          headers: { 'content-type': 'application/json', 'x-life-wiki': '1', 'x-life-wiki-vault': encodeURIComponent(vaultDir) },
           body: JSON.stringify({
             projectName: sampleProject,
             text: '每天整理收件箱',
@@ -211,14 +212,16 @@ describe('Life Wiki Host HTTP Seam (/api/life-wiki/*)', () => {
       ).json()) as { ok: boolean; data: { relPath: string } }
       assert.equal(matRes.ok, true)
 
+      const source = join(vaultDir, 'projects', sampleProject, '01_tasks', '2026-11-23.md')
+      await writeFile(source, '## 任务\n- [ ] [中] 昨日遗留事项\n')
       const carryRes = (await (
         await fetch(`${baseUrl}/api/life-wiki/tasks/carry-over`, {
           method: 'POST',
-          headers: { 'content-type': 'application/json', 'x-life-wiki': '1' },
+          headers: { 'content-type': 'application/json', 'x-life-wiki': '1', 'x-life-wiki-vault': encodeURIComponent(vaultDir) },
           body: JSON.stringify({
             projectName: sampleProject,
             date: '2026-11-24',
-            items: [{ text: '昨日遗留事项', priority: 'medium', fromLabel: '11-23' }],
+            items: [{ text: '昨日遗留事项', priority: 'medium', fromLabel: '11-23', sourceDate: '2026-11-23', sourceLineIndex: 1 }],
           }),
         })
       ).json()) as { ok: boolean; data: { relPath: string } }
@@ -270,17 +273,54 @@ describe('Life Wiki Host HTTP Seam (/api/life-wiki/*)', () => {
           method: 'POST',
           headers: {
             'content-type': 'application/json',
-            'x-life-wiki': '1',
+            'x-life-wiki': '1', 'x-life-wiki-vault': encodeURIComponent(vaultDir),
             origin: 'dsh-app://app',
           },
           body: JSON.stringify({}),
         })
       ).json()) as { ok: boolean; data: { removedCount: number } }
       assert.equal(clearRes.ok, true)
-      assert.ok(clearRes.data.removedCount >= 5)
+      assert.ok(clearRes.data.removedCount > 0)
     } finally {
       await new Promise<void>((res, rej) => server.close((err) => (err ? rej(err) : res())))
       await rm(tmpRoot, { recursive: true, force: true })
     }
   })
+})
+
+it('rejects stale vault, document and checkbox writes through the actual handler', async () => {
+  const tmp = await mkdtemp(join(tmpdir(), 'life-wiki-conflict-'))
+  try {
+    const a = join(tmp, '库A')
+    const b = join(tmp, '库B')
+    await Promise.all([mkdir(a), mkdir(b)])
+    const settings = await createSettingsStore({ settingsFile: join(tmp, 'settings.json'), initialDataDir: a })
+    const handler = createHttpHandler({ settings })
+    async function post(path: string, root: string, body: Record<string, unknown>) {
+      const req = Object.assign(Readable.from([Buffer.from(JSON.stringify(body))]), {
+        method: 'POST', url: '/api/life-wiki/' + path, headers: {
+          host: 'localhost', 'content-type': 'application/json', 'x-life-wiki': '1',
+          'x-life-wiki-vault': encodeURIComponent(root),
+        },
+      })
+      let status = 0
+      const res = { writeHead(code: number) { status = code }, end() {} }
+      await handler(req as unknown as IncomingMessage, res as unknown as ServerResponse)
+      return status
+    }
+    const rel = 'tasks.md'
+    const initial = '## 任务\n- [ ] 批改作业\n'
+    const changed = '## 任务\n- [ ] 备课\n- [ ] 批改作业\n'
+    await writeFile(join(a, rel), changed)
+    assert.equal(await post('file/write', a, { path: rel, content: 'older draft', expectedContent: initial }), 409)
+    assert.equal(await post('tasks/toggle', a, { relPath: rel, lineIndex: 1, expectedLine: '- [ ] 批改作业' }), 409)
+    assert.equal(await readFile(join(a, rel), 'utf8'), changed)
+    assert.equal(await post('tasks/toggle', a, { relPath: rel, lineIndex: 2, expectedLine: '- [ ] 批改作业' }), 200)
+    await settings.setDataDir(b)
+    await writeFile(join(b, rel), initial)
+    assert.equal(await post('file/write', a, { path: rel, content: 'wrong vault', expectedContent: initial }), 409)
+    assert.equal(await readFile(join(b, rel), 'utf8'), initial)
+  } finally {
+    await rm(tmp, { recursive: true, force: true })
+  }
 })

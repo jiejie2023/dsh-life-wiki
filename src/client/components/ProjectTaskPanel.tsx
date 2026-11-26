@@ -96,9 +96,9 @@ export interface ProjectTaskPanelProps {
     opts: { checked?: boolean; minutes?: number | null; nextText?: string },
   ) => void
   onCarryOver?: (group: ProjectTaskGroup, items: CarryOverTaskItem[]) => void
-  onAddTask: (projectName: string, text: string, priority: TaskPriority) => void
+  onAddTask: (projectName: string, text: string, priority: TaskPriority) => Promise<boolean>
   onSelectStatus: (group: ProjectTaskGroup, next: TaskFileStatus) => void
-  onAppendNote: (group: ProjectTaskGroup, section: 'log' | 'reflection', text: string) => void
+  onAppendNote: (group: ProjectTaskGroup, section: 'log' | 'reflection', text: string) => Promise<boolean>
   onOpenFile: (relPath: string) => void
 }
 
@@ -157,29 +157,36 @@ export function ProjectTaskPanel({
   const editOrigRef = useRef('')
   const editHandledRef = useRef(false)
 
+  const pending = useRef(new Set<string>())
+  async function submitOnce(key: string, submit: () => Promise<boolean>, clear: () => void) {
+    if (pending.current.has(key)) return
+    pending.current.add(key)
+    try { if (await submit()) clear() }
+    finally { pending.current.delete(key) }
+  }
   const commitNewTask = () => {
     const cleaned = newTaskText.trim()
     if (!cleaned) {
       setNewPrioOpen(false)
       return
     }
-    setNewTaskText('')
     setNewPrioOpen(false)
-    onAddTask(group.projectName, cleaned, draftPrio)
+    void submitOnce('task', () => onAddTask(group.projectName, cleaned, draftPrio),
+      () => setNewTaskText(value => value.trim() === cleaned ? '' : value))
   }
 
   const commitNewLog = () => {
     const text = logInput.trim()
     if (!text) return
-    setLogInput('')
-    onAppendNote(group, 'log', text)
+    void submitOnce('log', () => onAppendNote(group, 'log', text),
+      () => setLogInput(value => value.trim() === text ? '' : value))
   }
 
   const commitNewReflection = () => {
     const text = reflectionInput.trim()
     if (!text) return
-    setReflectionInput('')
-    onAppendNote(group, 'reflection', text)
+    void submitOnce('reflection', () => onAppendNote(group, 'reflection', text),
+      () => setReflectionInput(value => value.trim() === text ? '' : value))
   }
 
   useEffect(() => {

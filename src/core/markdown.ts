@@ -220,8 +220,13 @@ export function parseTaskFile(content: string): {
     status = rawStatus as TaskFileStatus
   }
 
-  const taskSec = findAnySection(fm.lines, ['任务', '待办'])
-  const logSec = findAnySection(fm.lines, ['日志', '记录'])
+  const sections = (names: string[]) => names.map(name => findSection(fm.lines, name))
+    .filter((section): section is SectionRange => section !== null)
+    .sort((a, b) => a.startLine - b.startLine)
+  const taskSections = sections(['任务', '待办'])
+  const logSections = sections(['日志', '记录'])
+  const taskSec = taskSections[0]
+  const logSec = logSections[0]
   const refSec = findSection(fm.lines, '反思')
 
   if (!taskSec && !logSec) {
@@ -229,7 +234,7 @@ export function parseTaskFile(content: string): {
   }
 
   const tasks: TaskItem[] = []
-  if (taskSec) {
+  for (const taskSec of taskSections) {
     for (let i = taskSec.startLine; i < taskSec.endLine; i += 1) {
       const rawLine = fm.lines[i] ?? ''
       const match = /^-\s+\[([ xX])\]\s+(.*)$/.exec(rawLine.trim())
@@ -253,12 +258,8 @@ export function parseTaskFile(content: string): {
     }
   }
 
-  const logs: string[] = logSec
-    ? fm.lines
-        .slice(logSec.startLine, logSec.endLine)
-        .map((l) => l.trim())
-        .filter((l) => l.length > 0)
-    : []
+  const logs = logSections.flatMap(section => fm.lines.slice(section.startLine, section.endLine))
+    .map(line => line.trim()).filter(Boolean)
 
   // Fallback for freeform task/log files without standard/alias headings so UI never renders blank
   if (!taskSec && !logSec) {
@@ -466,7 +467,9 @@ export function appendLineToSection(
   newLine: string,
 ): string {
   const { lines, eol } = splitLines(content)
-  const sec = findSection(lines, sectionTitle)
+  const aliases: Record<string, string> = { '任务': '待办', '日志': '记录' }
+  const alias = aliases[sectionTitle]
+  const sec = alias ? findAnySection(lines, [sectionTitle, alias]) : findSection(lines, sectionTitle)
   if (!sec) {
     const next = [...lines]
     if (next.length > 0 && next[next.length - 1]?.trim() !== '') next.push('')

@@ -92,7 +92,7 @@ export function FileDrawer({
   const handleSave = async () => {
     setSaving(true)
     try {
-      await api.writeFile(currentPath, draft)
+      await api.writeFile(currentPath, draft, content)
       setContent(draft)
       setEditing(false)
       setDiscardPrompt(false)

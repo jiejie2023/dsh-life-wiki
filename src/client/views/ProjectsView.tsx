@@ -381,11 +381,11 @@ export function ProjectsView({
         return { projectName: project.name, date, group: patchGroup(base) }
       })
     }
-    void onRunAction(
+    return onRunAction(
       async () => {
         await action()
         if (!isTodayDate) {
-          const fresh = await api.getSnapshot(date)
+          const fresh = await api.getSnapshot(date, undefined, snapshot.vaultRoot, true)
           const grp = fresh.today.groups.find((g) => g.projectName === project.name) ?? null
           setHistoricalTaskData({ projectName: project.name, date, group: grp })
         }
@@ -415,7 +415,7 @@ export function ProjectsView({
     runProjectTaskAction(
       project,
       selectedTaskDate,
-      () => api.toggleTask(group.fileRelPath, lineIndex, minutes),
+      () => api.toggleTask(group.fileRelPath, lineIndex, group.tasks.find(t => t.lineIndex === lineIndex)?.rawLine ?? '', minutes),
       (g) => {
         const nextTasks = g.tasks.map((t) => {
           if (t.lineIndex !== lineIndex) return t
@@ -444,7 +444,7 @@ export function ProjectsView({
     runProjectTaskAction(
       project,
       selectedTaskDate,
-      () => api.setTaskMinutes(group.fileRelPath, lineIndex, minutes),
+      () => api.setTaskMinutes(group.fileRelPath, lineIndex, group.tasks.find(t => t.lineIndex === lineIndex)?.rawLine ?? '', minutes),
       (g) => {
         const nextTasks = g.tasks.map((t) =>
           t.lineIndex === lineIndex ? { ...t, minutes } : t,
@@ -467,7 +467,7 @@ export function ProjectsView({
     runProjectTaskAction(
       project,
       selectedTaskDate,
-      () => api.setTaskPriority(group.fileRelPath, lineIndex, priority),
+      () => api.setTaskPriority(group.fileRelPath, lineIndex, group.tasks.find(t => t.lineIndex === lineIndex)?.rawLine ?? '', priority),
       (g) => ({
         ...g,
         tasks: g.tasks.map((t) => (t.lineIndex === lineIndex ? { ...t, priority } : t)),
@@ -484,7 +484,7 @@ export function ProjectsView({
     runProjectTaskAction(
       project,
       selectedTaskDate,
-      () => api.updateTaskText(group.fileRelPath, lineIndex, text),
+      () => api.updateTaskText(group.fileRelPath, lineIndex, group.tasks.find(t => t.lineIndex === lineIndex)?.rawLine ?? '', text),
       (g) => {
         const nextTasks = g.tasks.map((t) =>
           t.lineIndex === lineIndex ? applyOptimisticTaskTextEdit(t, text) : t,
@@ -506,7 +506,7 @@ export function ProjectsView({
     runProjectTaskAction(
       project,
       selectedTaskDate,
-      () => api.deleteTask(group.fileRelPath, lineIndex),
+      () => api.deleteTask(group.fileRelPath, lineIndex, group.tasks.find(t => t.lineIndex === lineIndex)?.rawLine ?? ''),
       (g) => {
         const nextTasks = g.tasks.filter((t) => t.lineIndex !== lineIndex)
         return {
@@ -556,6 +556,7 @@ export function ProjectsView({
       selectedTaskDate,
       () =>
         api.materializeRecurringTask(project.name, targetText, item.priority, selectedTaskDate, {
+          originalText: item.text,
           checked: opts.checked,
           minutes: opts.minutes,
         }),
@@ -607,6 +608,8 @@ export function ProjectsView({
       text: it.text,
       priority: it.priority,
       fromLabel: it.fromLabel,
+      sourceDate: it.sourceDate,
+      sourceLineIndex: it.sourceLineIndex,
     }))
     const broughtKeys = new Set(items.map((it) => taskMatchKey(it.text)))
     runProjectTaskAction(
@@ -644,7 +647,7 @@ export function ProjectsView({
     text: string,
     priority: TaskPriority,
   ) => {
-    runProjectTaskAction(
+    return runProjectTaskAction(
       project,
       selectedTaskDate,
       () => api.addTask(project.name, text, selectedTaskDate, priority),
@@ -688,7 +691,7 @@ export function ProjectsView({
     section: 'log' | 'reflection',
     text: string,
   ) => {
-    runProjectTaskAction(
+    return runProjectTaskAction(
       project,
       selectedTaskDate,
       async () => {
@@ -705,7 +708,7 @@ export function ProjectsView({
   }
 
   const handleTogglePlan = async (project: ProjectCard, lineIndex: number) => {
-    await onRunAction(() => api.togglePlanItem(project.name, lineIndex), {
+    await onRunAction(() => api.togglePlanItem(project.name, lineIndex, project.plan.find(p => p.lineIndex === lineIndex)?.rawLine ?? ''), {
       optimistic: (prev) => ({
         ...prev,
         projects: prev.projects.map((p) =>

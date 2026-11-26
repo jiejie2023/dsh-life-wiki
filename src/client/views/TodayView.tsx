@@ -122,29 +122,33 @@ export function TodayView({
     return { activeGroups: active, idleGroups: idle }
   }, [groups, revealedProjects, isToday])
 
+  const submittingDiary = useRef(false)
   const handleDiaryAppend = async (e: React.FormEvent) => {
     e.preventDefault()
     const trimmed = diaryText.trim()
-    if (!trimmed) return
-    setDiaryText('')
-    await onRunAction(() => api.appendDiary(trimmed, selectedDate), {
-      optimistic: (prev) => ({
-        ...prev,
-        today: {
-          ...prev.today,
-          diary: {
-            ...prev.today.diary,
-            exists: true,
-            preview: trimmed,
-            entryCount: prev.today.diary.entryCount + 1,
+    if (!trimmed || submittingDiary.current) return
+    submittingDiary.current = true
+    try {
+      const saved = await onRunAction(() => api.appendDiary(trimmed, selectedDate), {
+        optimistic: (prev) => ({
+          ...prev,
+          today: {
+            ...prev.today,
+            diary: {
+              ...prev.today.diary,
+              exists: true,
+              preview: trimmed,
+              entryCount: prev.today.diary.entryCount + 1,
+            },
           },
-        },
-      }),
-    })
+        }),
+      })
+      if (saved) setDiaryText(value => value.trim() === trimmed ? '' : value)
+    } finally { submittingDiary.current = false }
   }
 
   const handleToggleTask = (group: ProjectTaskGroup, lineIndex: number, minutes?: number) => {
-    void onRunAction(() => api.toggleTask(group.fileRelPath, lineIndex, minutes), {
+    void onRunAction(() => api.toggleTask(group.fileRelPath, lineIndex, group.tasks.find(t => t.lineIndex === lineIndex)?.rawLine ?? '', minutes), {
       optimistic: (prev) => ({
         ...prev,
         today: {
@@ -176,7 +180,7 @@ export function TodayView({
     lineIndex: number,
     minutes: number | null,
   ) => {
-    void onRunAction(() => api.setTaskMinutes(group.fileRelPath, lineIndex, minutes), {
+    void onRunAction(() => api.setTaskMinutes(group.fileRelPath, lineIndex, group.tasks.find(t => t.lineIndex === lineIndex)?.rawLine ?? '', minutes), {
       optimistic: (prev) => ({
         ...prev,
         today: {
@@ -202,7 +206,7 @@ export function TodayView({
     lineIndex: number,
     priority: TaskPriority,
   ) => {
-    void onRunAction(() => api.setTaskPriority(group.fileRelPath, lineIndex, priority), {
+    void onRunAction(() => api.setTaskPriority(group.fileRelPath, lineIndex, group.tasks.find(t => t.lineIndex === lineIndex)?.rawLine ?? '', priority), {
       optimistic: (prev) => ({
         ...prev,
         today: {
@@ -223,7 +227,7 @@ export function TodayView({
   }
 
   const handleUpdateTaskText = (group: ProjectTaskGroup, lineIndex: number, text: string) => {
-    void onRunAction(() => api.updateTaskText(group.fileRelPath, lineIndex, text), {
+    void onRunAction(() => api.updateTaskText(group.fileRelPath, lineIndex, group.tasks.find(t => t.lineIndex === lineIndex)?.rawLine ?? '', text), {
       optimistic: (prev) => ({
         ...prev,
         today: {
@@ -245,7 +249,7 @@ export function TodayView({
   }
 
   const handleDeleteTask = (group: ProjectTaskGroup, lineIndex: number) => {
-    void onRunAction(() => api.deleteTask(group.fileRelPath, lineIndex), {
+    void onRunAction(() => api.deleteTask(group.fileRelPath, lineIndex, group.tasks.find(t => t.lineIndex === lineIndex)?.rawLine ?? ''), {
       optimistic: (prev) => ({
         ...prev,
         today: {
@@ -303,6 +307,7 @@ export function TodayView({
     void onRunAction(
       () =>
         api.materializeRecurringTask(group.projectName, targetText, item.priority, selectedDate, {
+          originalText: item.text,
           checked: opts.checked,
           minutes: opts.minutes,
         }),
@@ -359,6 +364,8 @@ export function TodayView({
       text: it.text,
       priority: it.priority,
       fromLabel: it.fromLabel,
+      sourceDate: it.sourceDate,
+      sourceLineIndex: it.sourceLineIndex,
     }))
     const broughtKeys = new Set(items.map((it) => taskMatchKey(it.text)))
     void onRunAction(() => api.carryOverTasks(group.projectName, selectedDate, payload), {
@@ -397,7 +404,7 @@ export function TodayView({
   }
 
   const handleAddTask = (projectName: string, text: string, priority: TaskPriority) => {
-    void onRunAction(() => api.addTask(projectName, text, selectedDate, priority), {
+    return onRunAction(() => api.addTask(projectName, text, selectedDate, priority), {
       optimistic: (prev) => ({
         ...prev,
         today: {
@@ -448,7 +455,7 @@ export function TodayView({
     section: 'log' | 'reflection',
     text: string,
   ) => {
-    void onRunAction(
+    return onRunAction(
       async () => {
         const rel = group.exists
           ? group.fileRelPath

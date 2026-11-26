@@ -123,11 +123,13 @@ export function IdeaDetailView({
     dirtyRef.current = false
     setSaving(true)
     try {
-      await onRunAction(async () => {
-        await api.writeFile(idea.relPath, nextContent)
+      const saved = await onRunAction(async () => {
+        await api.writeFile(idea.relPath, nextContent, base)
         latestRawRef.current = nextContent
         setRawContent(nextContent)
       })
+      if (!saved) dirtyRef.current = true
+      return saved
     } finally {
       setSaving(false)
     }
@@ -147,7 +149,7 @@ export function IdeaDetailView({
   }
 
   const handleBack = async () => {
-    await flushSave()
+    if (await flushSave() === false) return
     onBack()
   }
 
