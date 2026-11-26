@@ -369,7 +369,7 @@ export function TodayView({
     }))
     const broughtKeys = new Set(items.map((it) => taskMatchKey(it.text)))
     void onRunAction(() => api.carryOverTasks(group.projectName, selectedDate, payload), {
-      toast: items.length > 1 ? `已带入 ${items.length} 项任务` : '已带入今日',
+      toast: items.length > 1 ? `已移入 ${items.length} 项到今日` : '已移入今日',
       optimistic: (prev) => ({
         ...prev,
         today: {

@@ -628,10 +628,10 @@ const CSS = `
 
 .lw-carryover-box {
   background: var(--lw-subtle);
-  border: 1px dashed var(--lw-border-strong);
-  border-radius: 9px;
-  padding: 6px 10px;
-  margin-bottom: 6px;
+  border: 1px solid var(--lw-border);
+  border-radius: 10px;
+  padding: 6px 8px;
+  margin: 2px 0 8px;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -642,18 +642,70 @@ const CSS = `
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  padding: 2px 6px 6px;
+  margin-bottom: 2px;
+  border-bottom: 1px solid var(--lw-border);
   font-size: 12px;
   color: var(--lw-muted);
-  padding: 1px 0 2px;
+}
+
+.lw-carryover-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 500;
+  color: var(--lw-text-2);
+}
+
+.lw-carryover-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--lw-border);
+  color: var(--lw-text-2);
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.lw-carryover-all-btn {
+  border: none;
+  background: transparent;
+  color: var(--lw-accent-text);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  padding: 2px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background 0.14s;
+}
+
+.lw-carryover-all-btn:hover {
+  background: var(--lw-accent-soft);
 }
 
 .lw-carryover-row {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 3px 0;
+  gap: 9px;
+  padding: 5px 6px;
+  border-radius: 7px;
   font-size: 13.5px;
-  color: var(--lw-text-2);
+  color: var(--lw-text);
+  transition: background 0.14s;
+}
+
+.lw-carryover-row:hover {
+  background: var(--lw-surface);
+}
+
+.lw-root[data-lw-theme="dark"] .lw-carryover-row:hover {
+  background: rgba(255, 255, 255, 0.05);
 }
 
 .lw-carryover-text {
@@ -662,6 +714,64 @@ const CSS = `
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  color: var(--lw-text);
+  opacity: 0.88;
+  transition: opacity 0.14s;
+}
+
+.lw-carryover-row:hover .lw-carryover-text {
+  opacity: 1;
+}
+
+.lw-carryover-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.lw-carryover-add-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid var(--lw-border-strong);
+  background: var(--lw-surface);
+  box-shadow: 0 1px 1px rgba(15, 23, 42, 0.03);
+  color: var(--lw-text-2);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.14s, border-color 0.14s, color 0.14s;
+}
+
+.lw-carryover-add-btn:hover {
+  background: var(--lw-accent-soft);
+  border-color: transparent;
+  color: var(--lw-accent-text);
+}
+
+.lw-carryover-dismiss-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--lw-muted);
+  cursor: pointer;
+  transition: background 0.14s, color 0.14s;
+}
+
+.lw-carryover-dismiss-btn:hover {
+  background: var(--lw-danger-soft);
+  color: var(--lw-danger);
 }
 
 .lw-hover-actions {

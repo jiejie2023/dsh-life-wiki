@@ -496,17 +496,18 @@ export function ProjectTaskPanel({
           {visibleCarryOvers.length > 0 && (
             <div className="lw-carryover-box" data-carryover-box>
               <div className="lw-carryover-head">
-                <span>
-                  昨日遗留（{visibleCarryOvers[0]!.fromLabel} · {visibleCarryOvers.length}）
+                <span className="lw-carryover-title">
+                  <IconClock size={12} />
+                  <span>{visibleCarryOvers[0]!.fromLabel} 未完成</span>
+                  <span className="lw-carryover-count">{visibleCarryOvers.length}</span>
                 </span>
                 {visibleCarryOvers.length > 1 && onCarryOver && (
                   <button
                     type="button"
-                    className="lw-btn lw-btn-sm lw-btn-ghost"
-                    style={{ height: 22, padding: '0 6px', fontSize: 12 }}
+                    className="lw-carryover-all-btn"
                     onClick={() => onCarryOver(group, visibleCarryOvers)}
                   >
-                    全部带入今日
+                    全部移入
                   </button>
                 )}
               </div>
@@ -525,26 +526,28 @@ export function ProjectTaskPanel({
                         onOpenFile={onOpenFile}
                       />
                     </span>
-                    {onCarryOver && (
+                    <div className="lw-carryover-actions">
+                      {onCarryOver && (
+                        <button
+                          type="button"
+                          className="lw-carryover-add-btn"
+                          title="移入今日任务"
+                          onClick={() => onCarryOver(group, [item])}
+                        >
+                          <IconPlus size={12} />
+                          <span>移入</span>
+                        </button>
+                      )}
                       <button
                         type="button"
-                        className="lw-btn lw-btn-sm lw-btn-ghost"
-                        style={{ height: 22, padding: '0 7px', fontSize: 12 }}
-                        onClick={() => onCarryOver(group, [item])}
+                        className="lw-carryover-dismiss-btn"
+                        title="忽略，不再提示"
+                        aria-label="忽略未完成任务"
+                        onClick={() => dismissCarryKey(key)}
                       >
-                        带入今日
+                        <IconX size={13} />
                       </button>
-                    )}
-                    <button
-                      type="button"
-                      className="lw-icon-btn lw-task-del-btn"
-                      style={{ height: 22, minWidth: 22, padding: 0 }}
-                      title="忽略（不再提示）"
-                      aria-label="忽略遗留任务"
-                      onClick={() => dismissCarryKey(key)}
-                    >
-                      <IconX size={12} />
-                    </button>
+                    </div>
                   </div>
                 )
               })}
