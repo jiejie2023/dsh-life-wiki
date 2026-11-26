@@ -311,6 +311,59 @@ export function createHttpHandler(
             await engine.deleteTask(String(body.relPath ?? ''), Number(body.lineIndex))
             return { updated: true }
 
+          case '/api/life-wiki/tasks/recurring': {
+            const p = String(body.priority ?? 'medium')
+            const validP: TaskPriority = p === 'high' || p === 'low' ? p : 'medium'
+            await engine.setRecurringTask(
+              String(body.projectName ?? ''),
+              String(body.text ?? ''),
+              validP,
+              body.enabled !== false,
+            )
+            return { updated: true }
+          }
+
+          case '/api/life-wiki/tasks/materialize-recurring': {
+            const p = String(body.priority ?? 'medium')
+            const validP: TaskPriority = p === 'high' || p === 'low' ? p : 'medium'
+            return {
+              relPath: await engine.materializeRecurringTask(
+                String(body.projectName ?? ''),
+                String(body.text ?? ''),
+                validP,
+                typeof body.date === 'string' ? body.date : undefined,
+                {
+                  checked: typeof body.checked === 'boolean' ? body.checked : undefined,
+                  minutes:
+                    typeof body.minutes === 'number' || body.minutes === null
+                      ? (body.minutes as number | null)
+                      : undefined,
+                },
+              ),
+            }
+          }
+
+          case '/api/life-wiki/tasks/carry-over': {
+            const rawItems = Array.isArray(body.items) ? body.items : []
+            const items = rawItems.map((it) => {
+              const obj = (it && typeof it === 'object' ? it : {}) as Record<string, unknown>
+              const p = String(obj.priority ?? 'medium')
+              const validP: TaskPriority = p === 'high' || p === 'low' ? p : 'medium'
+              return {
+                text: String(obj.text ?? ''),
+                priority: validP,
+                fromLabel: String(obj.fromLabel ?? ''),
+              }
+            })
+            return {
+              relPath: await engine.carryOverTasks(
+                String(body.projectName ?? ''),
+                String(body.date ?? ''),
+                items,
+              ),
+            }
+          }
+
           case '/api/life-wiki/tasks/add': {
             const p = String(body.priority ?? 'medium')
             const validP: TaskPriority = p === 'high' || p === 'low' ? p : 'medium'

@@ -607,6 +607,63 @@ const CSS = `
   color: var(--lw-danger);
 }
 
+.lw-repeat-btn {
+  color: var(--lw-muted);
+}
+
+.lw-repeat-btn:hover:not(:disabled) {
+  background: var(--lw-hover);
+  color: var(--lw-text);
+}
+
+.lw-repeat-btn.active {
+  color: var(--lw-accent-text);
+  background: var(--lw-accent-soft);
+}
+
+.lw-repeat-btn.active:hover:not(:disabled) {
+  background: var(--lw-hover-strong);
+  color: var(--lw-accent-text);
+}
+
+.lw-carryover-box {
+  background: var(--lw-subtle);
+  border: 1px dashed var(--lw-border-strong);
+  border-radius: 9px;
+  padding: 6px 10px;
+  margin-bottom: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.lw-carryover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--lw-muted);
+  padding: 1px 0 2px;
+}
+
+.lw-carryover-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 0;
+  font-size: 13.5px;
+  color: var(--lw-text-2);
+}
+
+.lw-carryover-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .lw-hover-actions {
   display: inline-flex;
   align-items: center;

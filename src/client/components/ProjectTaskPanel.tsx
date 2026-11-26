@@ -1,13 +1,16 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {
   cleanTaskDisplayText,
   normalizePriority,
   priorityToLabel as priorityLabel,
   sortTasks,
   stripTaskPriority,
+  taskMatchKey,
 } from '../../shared/taskFormat.ts'
 import type {
+  CarryOverTaskItem,
   ProjectTaskGroup,
+  RecurringTaskItem,
   TaskFileStatus,
   TaskItem,
   TaskPriority,
@@ -18,11 +21,38 @@ import {
   IconClock,
   IconFile,
   IconPlus,
+  IconRepeat,
   IconX,
 } from './Icons.tsx'
 import { InlineText } from './MarkdownView.tsx'
 
 export { normalizePriority, priorityLabel, sortTasks }
+
+function readDailySet(storageKey: string): string[] {
+  if (typeof window === 'undefined' || !storageKey) return []
+  try {
+    const raw = window.localStorage.getItem(storageKey)
+    if (!raw) return []
+    const parsed = JSON.parse(raw) as unknown
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+function writeDailySet(storageKey: string, items: string[]): void {
+  if (typeof window === 'undefined' || !storageKey) return
+  try {
+    if (items.length === 0) window.localStorage.removeItem(storageKey)
+    else window.localStorage.setItem(storageKey, JSON.stringify(items))
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+type RenderTaskEntry =
+  | (TaskItem & { isVirtual: false; key: string; recurringItem?: undefined })
+  | (TaskItem & { isVirtual: true; key: string; recurringItem: RecurringTaskItem })
 
 export const TASK_STATUS_OPTIONS: Array<{ value: TaskFileStatus; label: string }> = [
   { value: 'todo', label: '未开始' },
@@ -47,12 +77,25 @@ export interface ProjectTaskPanelProps {
   /** Optional custom left header control (e.g., compact date switcher in Project Tasks tab). */
   headerLeft?: React.ReactNode
   readOnly?: boolean
+  isToday?: boolean
   autoFocusAdd?: boolean
   onToggleTask: (group: ProjectTaskGroup, lineIndex: number, minutes?: number) => void
   onSetMinutes: (group: ProjectTaskGroup, lineIndex: number, minutes: number | null) => void
   onSetPriority: (group: ProjectTaskGroup, lineIndex: number, priority: TaskPriority) => void
   onUpdateTaskText: (group: ProjectTaskGroup, lineIndex: number, text: string) => void
   onDeleteTask: (group: ProjectTaskGroup, lineIndex: number) => void
+  onToggleRecurring?: (
+    group: ProjectTaskGroup,
+    text: string,
+    priority: TaskPriority,
+    enabled: boolean,
+  ) => void
+  onMaterializeRecurring?: (
+    group: ProjectTaskGroup,
+    item: RecurringTaskItem,
+    opts: { checked?: boolean; minutes?: number | null; nextText?: string },
+  ) => void
+  onCarryOver?: (group: ProjectTaskGroup, items: CarryOverTaskItem[]) => void
   onAddTask: (projectName: string, text: string, priority: TaskPriority) => void
   onSelectStatus: (group: ProjectTaskGroup, next: TaskFileStatus) => void
   onAppendNote: (group: ProjectTaskGroup, section: 'log' | 'reflection', text: string) => void
@@ -64,19 +107,37 @@ export function ProjectTaskPanel({
   title,
   headerLeft,
   readOnly = false,
+  isToday = false,
   autoFocusAdd = false,
   onToggleTask,
   onSetMinutes,
   onSetPriority,
   onUpdateTaskText,
   onDeleteTask,
+  onToggleRecurring,
+  onMaterializeRecurring,
+  onCarryOver,
   onAddTask,
   onSelectStatus,
   onAppendNote,
   onOpenFile,
 }: ProjectTaskPanelProps) {
+  const panelDate = /(\d{4}-\d{2}-\d{2})\.md$/.exec(group.fileRelPath)?.[1] ?? ''
+  const dismissCarryStorageKey = panelDate ? `life-wiki:dismissed-carryover:${panelDate}` : ''
+  const skipRecurringStorageKey = panelDate ? `life-wiki:skipped-recurring:${panelDate}` : ''
+
+  const hasInitialTasks =
+    group.tasks.length > 0 ||
+    (isToday &&
+      ((group.recurringTasks?.length ?? 0) > 0 || (group.carryOverTasks?.length ?? 0) > 0))
   const [mode, setMode] = useState<'task' | 'log' | 'reflection'>(() =>
-    group.tasks.length === 0 && group.logs.length > 0 ? 'log' : 'task',
+    !hasInitialTasks && group.logs.length > 0 ? 'log' : 'task',
+  )
+  const [dismissedCarryKeys, setDismissedCarryKeys] = useState<string[]>(() =>
+    readDailySet(dismissCarryStorageKey),
+  )
+  const [skippedRecurringKeys, setSkippedRecurringKeys] = useState<string[]>(() =>
+    readDailySet(skipRecurringStorageKey),
   )
   const [newTaskText, setNewTaskText] = useState('')
   const [draftPrio, setDraftPrio] = useState<TaskPriority>('medium')
@@ -122,7 +183,13 @@ export function ProjectTaskPanel({
   }
 
   useEffect(() => {
-    setMode(group.tasks.length === 0 && group.logs.length > 0 ? 'log' : 'task')
+    const hasTaskBody =
+      group.tasks.length > 0 ||
+      (isToday &&
+        ((group.recurringTasks?.length ?? 0) > 0 || (group.carryOverTasks?.length ?? 0) > 0))
+    setMode(!hasTaskBody && group.logs.length > 0 ? 'log' : 'task')
+    setDismissedCarryKeys(readDailySet(dismissCarryStorageKey))
+    setSkippedRecurringKeys(readDailySet(skipRecurringStorageKey))
     setNewTaskText('')
     setNewPrioOpen(false)
     setPrioOpenKey(null)
@@ -134,6 +201,26 @@ export function ProjectTaskPanel({
     setLogInput('')
     setReflectionInput('')
   }, [group.fileRelPath])
+
+  const dismissCarryKey = (matchKey: string) => {
+    const scoped = `${group.projectName}::${matchKey}`
+    setDismissedCarryKeys((prev) => {
+      if (prev.includes(scoped)) return prev
+      const next = [...prev, scoped]
+      writeDailySet(dismissCarryStorageKey, next)
+      return next
+    })
+  }
+
+  const skipRecurringTodayKey = (matchKey: string) => {
+    const scoped = `${group.projectName}::${matchKey}`
+    setSkippedRecurringKeys((prev) => {
+      if (prev.includes(scoped)) return prev
+      const next = [...prev, scoped]
+      writeDailySet(skipRecurringStorageKey, next)
+      return next
+    })
+  }
 
   useEffect(() => {
     if (mode !== 'task') {
@@ -178,7 +265,7 @@ export function ProjectTaskPanel({
     setEditingDraft('')
   }
 
-  const commitEditTask = (task: TaskItem) => {
+  const commitEditTask = (entry: RenderTaskEntry) => {
     if (editHandledRef.current) return
     editHandledRef.current = true
     const trimmed = editingDraft.replace(/\r?\n/g, ' ').trim()
@@ -186,7 +273,14 @@ export function ProjectTaskPanel({
     setEditingDraft('')
     if (!trimmed || !stripTaskPriority(trimmed).trim()) return
     if (trimmed === editOrigRef.current.trim()) return
-    onUpdateTaskText(group, task.lineIndex, trimmed)
+    if (entry.isVirtual) {
+      onMaterializeRecurring?.(group, entry.recurringItem, {
+        checked: false,
+        nextText: trimmed,
+      })
+    } else {
+      onUpdateTaskText(group, entry.lineIndex, trimmed)
+    }
   }
 
   useEffect(() => {
@@ -224,7 +318,65 @@ export function ProjectTaskPanel({
   const curStatusLabel =
     TASK_STATUS_OPTIONS.find((o) => o.value === curStatus)?.label ?? '进行中'
 
-  const sortedTasks = sortTasks(group.tasks)
+  const recurringKeySet = useMemo(
+    () => new Set((group.recurringTasks ?? []).map((r) => taskMatchKey(r.text))),
+    [group.recurringTasks],
+  )
+
+  const realTaskKeySet = useMemo(
+    () => new Set(group.tasks.map((t) => taskMatchKey(t.text))),
+    [group.tasks],
+  )
+
+  const dismissedCarrySet = useMemo(() => new Set(dismissedCarryKeys), [dismissedCarryKeys])
+  const skippedRecurringSet = useMemo(() => new Set(skippedRecurringKeys), [skippedRecurringKeys])
+
+  const visibleCarryOvers = useMemo(() => {
+    if (!isToday || readOnly) return []
+    return (group.carryOverTasks ?? []).filter((item) => {
+      const key = taskMatchKey(item.text)
+      if (!key || realTaskKeySet.has(key)) return false
+      return !dismissedCarrySet.has(`${group.projectName}::${key}`)
+    })
+  }, [isToday, readOnly, group.carryOverTasks, group.projectName, realTaskKeySet, dismissedCarrySet])
+
+  const sortedEntries = useMemo<RenderTaskEntry[]>(() => {
+    const realEntries: RenderTaskEntry[] = group.tasks.map((t) => ({
+      ...t,
+      isVirtual: false,
+      key: `real:${t.lineIndex}`,
+    }))
+    const virtualEntries: RenderTaskEntry[] =
+      isToday && !readOnly
+        ? (group.recurringTasks ?? [])
+            .filter((r) => {
+              const key = taskMatchKey(r.text)
+              if (!key || realTaskKeySet.has(key)) return false
+              return !skippedRecurringSet.has(`${group.projectName}::${key}`)
+            })
+            .map((r, idx) => ({
+              lineIndex: 1_000_000 + idx,
+              checked: false,
+              text: `[${priorityLabel(r.priority)}] ${r.text}`,
+              priority: r.priority,
+              minutes: null,
+              fromDate: null,
+              rawLine: `- [ ] [${priorityLabel(r.priority)}] ${r.text}`,
+              isVirtual: true,
+              key: `rec:${taskMatchKey(r.text)}`,
+              recurringItem: r,
+            }))
+        : []
+    return sortTasks([...realEntries, ...virtualEntries]) as RenderTaskEntry[]
+  }, [
+    group.tasks,
+    group.recurringTasks,
+    group.projectName,
+    isToday,
+    readOnly,
+    realTaskKeySet,
+    skippedRecurringSet,
+  ])
 
   const hasLeftHeader = Boolean(title || headerLeft)
 
@@ -334,43 +486,116 @@ export function ProjectTaskPanel({
       {/* Body: 任务 / 日志 / 反思 */}
       {mode === 'task' ? (
         <div className="lw-list">
-          {sortedTasks.map((task) => {
-            const rowKey = `${group.fileRelPath}:${task.lineIndex}`
+          {visibleCarryOvers.length > 0 && (
+            <div className="lw-carryover-box" data-carryover-box>
+              <div className="lw-carryover-head">
+                <span>
+                  昨日遗留（{visibleCarryOvers[0]!.fromLabel} · {visibleCarryOvers.length}）
+                </span>
+                {visibleCarryOvers.length > 1 && onCarryOver && (
+                  <button
+                    type="button"
+                    className="lw-btn lw-btn-sm lw-btn-ghost"
+                    style={{ height: 22, padding: '0 6px', fontSize: 12 }}
+                    onClick={() => onCarryOver(group, visibleCarryOvers)}
+                  >
+                    全部带入今日
+                  </button>
+                )}
+              </div>
+              {visibleCarryOvers.map((item) => {
+                const key = taskMatchKey(item.text)
+                const prio = normalizePriority(item.priority)
+                return (
+                  <div key={`carry-${key}`} className="lw-carryover-row">
+                    <span className={`lw-prio-btn ${prio}`} style={{ cursor: 'default' }}>
+                      {priorityLabel(prio)}
+                    </span>
+                    <span className="lw-carryover-text" title={item.text}>
+                      <InlineText
+                        text={item.text}
+                        baseRelPath={group.fileRelPath}
+                        onOpenFile={onOpenFile}
+                      />
+                    </span>
+                    {onCarryOver && (
+                      <button
+                        type="button"
+                        className="lw-btn lw-btn-sm lw-btn-ghost"
+                        style={{ height: 22, padding: '0 7px', fontSize: 12 }}
+                        onClick={() => onCarryOver(group, [item])}
+                      >
+                        带入今日
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="lw-icon-btn lw-task-del-btn"
+                      style={{ height: 22, minWidth: 22, padding: 0 }}
+                      title="忽略（不再提示）"
+                      aria-label="忽略遗留任务"
+                      onClick={() => dismissCarryKey(key)}
+                    >
+                      <IconX size={12} />
+                    </button>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+
+          {sortedEntries.map((entry) => {
+            const rowKey = `${group.fileRelPath}:${entry.key}`
             const durOpen = durationOpenKey === rowKey
             const prioOpen = prioOpenKey === rowKey
             const isEditing = editingLineKey === rowKey && !readOnly
-            const taskPrio = normalizePriority(task.priority)
-            const displayText = cleanTaskDisplayText(task.text, task.minutes !== null)
+            const taskPrio = normalizePriority(entry.priority)
+            const displayText = cleanTaskDisplayText(entry.text, entry.minutes !== null)
+            const entryMatchKey = taskMatchKey(entry.text)
+            const isRecurring = recurringKeySet.has(entryMatchKey)
 
             const applyDuration = (mins: number | null) => {
               setDurationOpenKey(null)
               setCustomMinutes('')
-              if (!task.checked && mins !== null) {
-                onToggleTask(group, task.lineIndex, mins)
+              if (entry.isVirtual) {
+                if (mins !== null) {
+                  onMaterializeRecurring?.(group, entry.recurringItem, {
+                    checked: true,
+                    minutes: mins,
+                  })
+                }
+                return
+              }
+              if (!entry.checked && mins !== null) {
+                onToggleTask(group, entry.lineIndex, mins)
               } else {
-                onSetMinutes(group, task.lineIndex, mins)
+                onSetMinutes(group, entry.lineIndex, mins)
               }
             }
 
             return (
               <div
-                key={task.lineIndex}
+                key={entry.key}
                 className={`lw-item-row ${isEditing ? 'editing' : ''}`}
                 style={{ alignItems: 'center' }}
               >
                 <button
                   type="button"
-                  className={`lw-check ${task.checked ? 'checked' : ''}`}
+                  className={`lw-check ${entry.checked ? 'checked' : ''}`}
                   style={{ marginTop: 0 }}
                   disabled={readOnly}
                   onClick={() => {
                     setDurationOpenKey(null)
                     setCustomMinutes('')
-                    onToggleTask(group, task.lineIndex)
+                    if (entry.isVirtual) {
+                      onMaterializeRecurring?.(group, entry.recurringItem, { checked: true })
+                    } else {
+                      onToggleTask(group, entry.lineIndex)
+                    }
                   }}
-                  aria-label={task.checked ? '取消完成' : '标记完成'}
+                  aria-label={entry.checked ? '取消完成' : '标记完成'}
                 >
-                  {task.checked && <IconCheck />}
+                  {entry.checked && <IconCheck />}
                 </button>
 
                 {isEditing ? (
@@ -385,18 +610,18 @@ export function ProjectTaskPanel({
                       if (e.nativeEvent.isComposing) return
                       if (e.key === 'Enter' && !e.shiftKey) {
                         e.preventDefault()
-                        commitEditTask(task)
+                        commitEditTask(entry)
                       } else if (e.key === 'Escape') {
                         e.preventDefault()
                         e.stopPropagation()
                         cancelEditTask()
                       }
                     }}
-                    onBlur={() => commitEditTask(task)}
+                    onBlur={() => commitEditTask(entry)}
                   />
                 ) : (
                   <div
-                    className={`lw-item-title ${task.checked ? 'lw-item-done' : ''} ${readOnly ? '' : 'lw-item-title-editable'}`}
+                    className={`lw-item-title ${entry.checked ? 'lw-item-done' : ''} ${readOnly ? '' : 'lw-item-title-editable'}`}
                     title={readOnly ? undefined : '点击编辑任务'}
                     onClick={() => startEditTask(rowKey, displayText)}
                   >
@@ -405,9 +630,9 @@ export function ProjectTaskPanel({
                       baseRelPath={group.fileRelPath}
                       onOpenFile={onOpenFile}
                     />
-                    {task.fromDate && (
+                    {entry.fromDate && (
                       <span className="lw-muted" style={{ marginLeft: 8 }}>
-                        {task.fromDate}
+                        {entry.fromDate}
                       </span>
                     )}
                   </div>
@@ -424,7 +649,16 @@ export function ProjectTaskPanel({
                             className={`lw-prio-btn ${opt.value}`}
                             onClick={() => {
                               setPrioOpenKey(null)
-                              onSetPriority(group, task.lineIndex, opt.value)
+                              if (entry.isVirtual) {
+                                onToggleRecurring?.(
+                                  group,
+                                  entry.recurringItem.text,
+                                  opt.value,
+                                  true,
+                                )
+                              } else {
+                                onSetPriority(group, entry.lineIndex, opt.value)
+                              }
                             }}
                           >
                             {opt.label}
@@ -482,7 +716,7 @@ export function ProjectTaskPanel({
                           onChange={(e) => setCustomMinutes(e.target.value)}
                           autoFocus
                         />
-                        {task.minutes !== null && (
+                        {entry.minutes !== null && (
                           <button
                             type="button"
                             className="lw-pop-chip"
@@ -493,18 +727,18 @@ export function ProjectTaskPanel({
                           </button>
                         )}
                       </form>
-                    ) : task.minutes !== null ? (
+                    ) : entry.minutes !== null ? (
                       <button
                         type="button"
                         className="lw-time-btn"
                         title={readOnly ? undefined : '点击修改耗时'}
                         disabled={readOnly}
                         onClick={() => {
-                          setCustomMinutes(String(task.minutes ?? ''))
+                          setCustomMinutes(String(entry.minutes ?? ''))
                           setDurationOpenKey(rowKey)
                         }}
                       >
-                        {task.minutes} min
+                        {entry.minutes} min
                       </button>
                     ) : !readOnly ? (
                       <div className="lw-hover-actions">
@@ -524,6 +758,31 @@ export function ProjectTaskPanel({
                     ) : null}
                   </div>
 
+                  {!readOnly && onToggleRecurring && (
+                    <div
+                      className={isRecurring ? undefined : 'lw-hover-actions'}
+                      style={{ width: 22, display: 'inline-flex', justifyContent: 'center' }}
+                    >
+                      <button
+                        type="button"
+                        className={`lw-icon-btn lw-repeat-btn ${isRecurring ? 'active' : ''}`}
+                        style={{ height: 22, minWidth: 22, padding: 0 }}
+                        title={isRecurring ? '每日重复（点击取消）' : '设为每日重复'}
+                        aria-label={isRecurring ? '取消每日重复' : '设为每日重复'}
+                        aria-pressed={isRecurring}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => {
+                          const targetText = entry.isVirtual
+                            ? entry.recurringItem.text
+                            : displayText
+                          onToggleRecurring(group, targetText, taskPrio, !isRecurring)
+                        }}
+                      >
+                        <IconRepeat size={12} />
+                      </button>
+                    </div>
+                  )}
+
                   {!readOnly && (
                     <div
                       className="lw-hover-actions"
@@ -533,14 +792,18 @@ export function ProjectTaskPanel({
                         type="button"
                         className="lw-icon-btn lw-task-del-btn"
                         style={{ height: 22, minWidth: 22, padding: 0 }}
-                        title="删除任务"
-                        aria-label="删除任务"
+                        title={entry.isVirtual ? '仅今日跳过' : '删除任务'}
+                        aria-label={entry.isVirtual ? '仅今日跳过' : '删除任务'}
                         onMouseDown={(e) => e.preventDefault()}
                         onClick={() => {
                           cancelEditTask()
                           setDurationOpenKey(null)
                           setPrioOpenKey(null)
-                          onDeleteTask(group, task.lineIndex)
+                          if (entry.isVirtual) {
+                            skipRecurringTodayKey(entryMatchKey)
+                          } else {
+                            onDeleteTask(group, entry.lineIndex)
+                          }
                         }}
                       >
                         <IconX size={12} />
@@ -628,7 +891,7 @@ export function ProjectTaskPanel({
                       {priorityLabel(draftPrio)}
                     </button>
                   )}
-                  <span style={{ minWidth: 76 }} />
+                  <span style={{ minWidth: onToggleRecurring ? 104 : 76 }} />
                 </div>
               )}
             </form>

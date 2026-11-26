@@ -131,6 +131,31 @@ export const api = {
     apiPost<{ updated: boolean }>('/tasks/text', { relPath, lineIndex, text }),
   deleteTask: (relPath: string, lineIndex: number) =>
     apiPost<{ updated: boolean }>('/tasks/delete', { relPath, lineIndex }),
+  setRecurringTask: (
+    projectName: string,
+    text: string,
+    priority: TaskPriority,
+    enabled: boolean,
+  ) => apiPost<{ updated: boolean }>('/tasks/recurring', { projectName, text, priority, enabled }),
+  materializeRecurringTask: (
+    projectName: string,
+    text: string,
+    priority: TaskPriority,
+    date?: string,
+    opts?: { checked?: boolean; minutes?: number | null },
+  ) =>
+    apiPost<{ relPath: string }>('/tasks/materialize-recurring', {
+      projectName,
+      text,
+      priority,
+      date,
+      ...opts,
+    }),
+  carryOverTasks: (
+    projectName: string,
+    date: string,
+    items: Array<{ text: string; priority: TaskPriority; fromLabel: string }>,
+  ) => apiPost<{ relPath: string }>('/tasks/carry-over', { projectName, date, items }),
   updateTaskStatus: (relPath: string, status: TaskFileStatus) =>
     apiPost<{ updated: boolean }>('/tasks/status', { relPath, status }),
   appendTaskEntry: (relPath: string, section: 'log' | 'reflection', text: string) =>

@@ -160,6 +160,17 @@ export function IconRefresh({ size = 15, className }: IconProps) {
   )
 }
 
+export function IconRepeat({ size = 13, className }: IconProps) {
+  return (
+    <svg {...base(size)} className={className}>
+      <polyline points="17 1 21 5 17 9" />
+      <path d="M3 11V9a4 4 0 0 1 4-4h14" />
+      <polyline points="7 23 3 19 7 15" />
+      <path d="M21 13v2a4 4 0 0 1-4 4H3" />
+    </svg>
+  )
+}
+
 export function IconStar({ size = 20, className }: IconProps) {
   return (
     <svg

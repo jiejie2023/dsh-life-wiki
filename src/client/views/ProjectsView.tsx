@@ -1,11 +1,17 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
-import { applyOptimisticTaskTextEdit } from '../../shared/taskFormat.ts'
+import {
+  applyOptimisticTaskTextEdit,
+  stripTaskFromDate,
+  taskMatchKey,
+} from '../../shared/taskFormat.ts'
 import type {
   BoardSnapshot,
+  CarryOverTaskItem,
   IdeaSummary,
   ProjectCard,
   ProjectStatus,
   ProjectTaskGroup,
+  RecurringTaskItem,
   TaskFileStatus,
   TaskPriority,
 } from '../../shared/types.ts'
@@ -355,6 +361,8 @@ export function ProjectsView({
     logs: [],
     reflections: [],
     totalMinutes: 0,
+    recurringTasks: [],
+    carryOverTasks: [],
   })
 
   const runProjectTaskAction = (
@@ -505,6 +513,127 @@ export function ProjectsView({
           ...g,
           tasks: nextTasks,
           totalMinutes: nextTasks.reduce((s, t) => s + (t.minutes ?? 0), 0),
+        }
+      },
+    )
+  }
+
+  const handleProjectToggleRecurring = (
+    project: ProjectCard,
+    _group: ProjectTaskGroup,
+    text: string,
+    priority: TaskPriority,
+    enabled: boolean,
+  ) => {
+    const clean = stripTaskFromDate(text).trim()
+    const key = taskMatchKey(clean)
+    runProjectTaskAction(
+      project,
+      selectedTaskDate,
+      () => api.setRecurringTask(project.name, clean, priority, enabled),
+      (g) => {
+        const cur = g.recurringTasks ?? []
+        const nextRec = enabled
+          ? cur.some((r) => taskMatchKey(r.text) === key)
+            ? cur.map((r) => (taskMatchKey(r.text) === key ? { text: clean, priority } : r))
+            : [...cur, { text: clean, priority }]
+          : cur.filter((r) => taskMatchKey(r.text) !== key)
+        return { ...g, recurringTasks: nextRec }
+      },
+    )
+  }
+
+  const handleProjectMaterializeRecurring = (
+    project: ProjectCard,
+    _group: ProjectTaskGroup,
+    item: RecurringTaskItem,
+    opts: { checked?: boolean; minutes?: number | null; nextText?: string },
+  ) => {
+    const targetText = opts.nextText?.trim() || item.text
+    const key = taskMatchKey(targetText)
+    runProjectTaskAction(
+      project,
+      selectedTaskDate,
+      () =>
+        api.materializeRecurringTask(project.name, targetText, item.priority, selectedTaskDate, {
+          checked: opts.checked,
+          minutes: opts.minutes,
+        }),
+      (g) => {
+        const existsInList = g.tasks.some((t) => taskMatchKey(t.text) === key)
+        const minsSuffix =
+          typeof opts.minutes === 'number' && opts.minutes > 0
+            ? `（${Math.round(opts.minutes)} min）`
+            : ''
+        const nextTasks = existsInList
+          ? g.tasks.map((t) =>
+              taskMatchKey(t.text) === key
+                ? {
+                    ...t,
+                    checked: opts.checked ?? t.checked,
+                    minutes: opts.minutes !== undefined ? opts.minutes : t.minutes,
+                  }
+                : t,
+            )
+          : [
+              ...g.tasks,
+              {
+                lineIndex: Date.now(),
+                checked: Boolean(opts.checked),
+                text: `[${priorityLabel(item.priority)}] ${targetText}${minsSuffix}`,
+                priority: item.priority,
+                minutes: opts.minutes ?? null,
+                fromDate: null,
+                rawLine: `- [${opts.checked ? 'x' : ' '}] [${priorityLabel(item.priority)}] ${targetText}${minsSuffix}`,
+              },
+            ]
+        return {
+          ...g,
+          exists: true,
+          status: g.status ?? 'doing',
+          tasks: nextTasks,
+          totalMinutes: nextTasks.reduce((s, t) => s + (t.minutes ?? 0), 0),
+        }
+      },
+    )
+  }
+
+  const handleProjectCarryOver = (
+    project: ProjectCard,
+    _group: ProjectTaskGroup,
+    items: CarryOverTaskItem[],
+  ) => {
+    const payload = items.map((it) => ({
+      text: it.text,
+      priority: it.priority,
+      fromLabel: it.fromLabel,
+    }))
+    const broughtKeys = new Set(items.map((it) => taskMatchKey(it.text)))
+    runProjectTaskAction(
+      project,
+      selectedTaskDate,
+      () => api.carryOverTasks(project.name, selectedTaskDate, payload),
+      (g) => {
+        const existingKeys = new Set(g.tasks.map((t) => taskMatchKey(t.text)))
+        const additions = items
+          .filter((it) => !existingKeys.has(taskMatchKey(it.text)))
+          .map((it, idx) => ({
+            lineIndex: Date.now() + idx,
+            checked: false,
+            text: `[${priorityLabel(it.priority)}] ${it.text}（来自 ${it.fromLabel}）`,
+            priority: it.priority,
+            minutes: null,
+            fromDate: it.fromLabel,
+            rawLine: `- [ ] [${priorityLabel(it.priority)}] ${it.text}（来自 ${it.fromLabel}）`,
+          }))
+        return {
+          ...g,
+          exists: true,
+          status: g.status ?? 'doing',
+          tasks: [...g.tasks, ...additions],
+          carryOverTasks: (g.carryOverTasks ?? []).filter(
+            (c) => !broughtKeys.has(taskMatchKey(c.text)),
+          ),
         }
       },
     )
@@ -1637,6 +1766,7 @@ export function ProjectsView({
                   key={activeDetail.name}
                   group={activeGroup}
                   headerLeft={dateSwitcherEl}
+                  isToday={isTodaySelected}
                   onToggleTask={(g, idx, mins) =>
                     handleProjectToggleTask(activeDetail, g, idx, mins)
                   }
@@ -1650,6 +1780,13 @@ export function ProjectsView({
                     handleProjectUpdateTaskText(activeDetail, g, idx, text)
                   }
                   onDeleteTask={(g, idx) => handleProjectDeleteTask(activeDetail, g, idx)}
+                  onToggleRecurring={(g, text, prio, en) =>
+                    handleProjectToggleRecurring(activeDetail, g, text, prio, en)
+                  }
+                  onMaterializeRecurring={(g, item, opts) =>
+                    handleProjectMaterializeRecurring(activeDetail, g, item, opts)
+                  }
+                  onCarryOver={(g, items) => handleProjectCarryOver(activeDetail, g, items)}
                   onAddTask={(_, text, prio) =>
                     handleProjectAddTask(activeDetail, text, prio)
                   }

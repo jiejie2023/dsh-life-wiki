@@ -12,6 +12,7 @@ import { basename, dirname, extname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import type {
   BoardSnapshot,
+  CarryOverTaskItem,
   CommitResult,
   DiaryEntrySummary,
   FormatWarning,
@@ -21,14 +22,21 @@ import type {
   ProjectTaskGroup,
   RawEntryFile,
   RawEntrySummary,
+  RecurringTaskItem,
   ReviewStatus,
   ReviewSummary,
   TaskFileStatus,
   TaskFileSummary,
+  TaskItem,
   TaskPriority,
   WeekProjectMetrics,
   WikiPageSummary,
 } from '../shared/types.ts'
+import {
+  DURATION_SUFFIX_RE,
+  stripTaskFromDate,
+  taskMatchKey,
+} from '../shared/taskFormat.ts'
 import {
   appendLineToSection,
   diffDays,
@@ -45,6 +53,7 @@ import {
   parseInbox,
   parsePlanItems,
   parseProjectStatus,
+  parseRecurringTasks,
   parseReviewStatus,
   parseTaskFile,
   priorityToLabel,
@@ -57,6 +66,7 @@ import {
   stripTaskPriority,
   toggleCheckboxLine,
   updateFrontmatterFields,
+  updateRecurringTasksSection,
 } from './markdown.ts'
 import { DEFAULT_AREAS, hasSampleDataMarker } from './scaffold.ts'
 
@@ -93,6 +103,24 @@ export interface LifeWikiEngine {
   setTaskPriority(relPath: string, lineIndex: number, priority: TaskPriority): Promise<void>
   updateTaskText(relPath: string, lineIndex: number, text: string): Promise<void>
   deleteTask(relPath: string, lineIndex: number): Promise<void>
+  setRecurringTask(
+    projectName: string,
+    text: string,
+    priority: TaskPriority,
+    enabled: boolean,
+  ): Promise<void>
+  materializeRecurringTask(
+    projectName: string,
+    text: string,
+    priority: TaskPriority,
+    dateStr?: string,
+    opts?: { checked?: boolean; minutes?: number | null },
+  ): Promise<string>
+  carryOverTasks(
+    projectName: string,
+    dateStr: string,
+    items: Array<{ text: string; priority: TaskPriority; fromLabel: string }>,
+  ): Promise<string>
   addTask(
     projectName: string,
     text: string,
@@ -918,6 +946,7 @@ export function createLifeWikiEngine(
     const idea = getSectionText(fm.lines, '想法')
     const goal = getSectionText(fm.lines, '目标')
     const plan = parsePlanItems(fm.lines)
+    const recurringTasks = archived ? [] : parseRecurringTasks(fm.lines)
     const nextStep = plan.find((p) => !p.checked)?.text ?? null
 
     // Scan 01_tasks/
@@ -926,6 +955,7 @@ export function createLifeWikiEngine(
     const taskFiles: TaskFileSummary[] = []
     let todayParsed: ReturnType<typeof parseTaskFile> | null = null
     let todayExists = false
+    let priorTaskFile: { date: string; relPath: string; tasks: TaskItem[] } | null = null
     let weekDone = 0
     let weekTotal = 0
     let weekMinutes = 0
@@ -955,6 +985,11 @@ export function createLifeWikiEngine(
         if (!archived && fileDate === dateStr) {
           todayExists = true
           todayParsed = parsed
+        } else if (!archived && !priorTaskFile && fileDate < dateStr) {
+          const daysAgo = diffDays(fileDate, dateStr)
+          if (daysAgo !== null && daysAgo <= 7) {
+            priorTaskFile = { date: fileDate, relPath: fileRelPath, tasks: parsed.tasks }
+          }
         }
 
         if (!archived && fileDate >= weekRange.start && fileDate <= weekRange.end) {
@@ -1002,6 +1037,29 @@ export function createLifeWikiEngine(
     }
 
     if (!archived && (status === 'doing' || status === 'todo' || todayExists)) {
+      const todayKeys = new Set((todayParsed?.tasks ?? []).map((t) => taskMatchKey(t.text)))
+      const recurringKeys = new Set(recurringTasks.map((r) => taskMatchKey(r.text)))
+      const carryOverTasks: CarryOverTaskItem[] = []
+      if (priorTaskFile && (status === 'doing' || status === 'todo')) {
+        for (const t of priorTaskFile.tasks) {
+          if (t.checked) continue
+          const key = taskMatchKey(t.text)
+          if (!key || todayKeys.has(key) || recurringKeys.has(key)) continue
+          const cleanText = stripTaskFromDate(
+            stripTaskPriority(t.text).replace(DURATION_SUFFIX_RE, ''),
+          ).trim()
+          if (!cleanText) continue
+          carryOverTasks.push({
+            sourceDate: priorTaskFile.date,
+            fromLabel: t.fromDate ?? priorTaskFile.date.slice(5),
+            sourceRelPath: priorTaskFile.relPath,
+            sourceLineIndex: t.lineIndex,
+            text: cleanText,
+            priority: t.priority,
+          })
+        }
+      }
+
       todayGroups.push({
         projectName,
         projectStatus: status,
@@ -1015,6 +1073,8 @@ export function createLifeWikiEngine(
         logs: todayParsed?.logs ?? [],
         reflections: todayParsed?.reflections ?? [],
         totalMinutes: todayParsed?.totalMinutes ?? 0,
+        recurringTasks,
+        carryOverTasks,
       })
     }
 
@@ -1448,6 +1508,90 @@ export function createLifeWikiEngine(
       }
       lines.splice(lineIndex, 1)
       await writeVaultFile(relPath, joinLines(lines, eol))
+    },
+
+    async setRecurringTask(projectName, text, priority, enabled) {
+      const safe = sanitizeSegment(projectName)
+      const homeRel = `projects/${safe}/${safe}.md`
+      const { content } = await readVaultFile(homeRel)
+      const clean = stripTaskFromDate(stripTaskPriority(text).replace(DURATION_SUFFIX_RE, '')).trim()
+      if (!clean) throw new Error('任务内容不能为空')
+
+      const key = taskMatchKey(clean)
+      const current = parseRecurringTasks(splitLines(content).lines)
+      let nextList: RecurringTaskItem[]
+      if (enabled) {
+        const idx = current.findIndex((it) => taskMatchKey(it.text) === key)
+        if (idx >= 0) {
+          nextList = current.map((it, i) => (i === idx ? { text: clean, priority } : it))
+        } else {
+          nextList = [...current, { text: clean, priority }]
+        }
+      } else {
+        nextList = current.filter((it) => taskMatchKey(it.text) !== key)
+      }
+      await writeVaultFile(homeRel, updateRecurringTasksSection(content, nextList))
+    },
+
+    async materializeRecurringTask(projectName, text, priority, dateStr, opts) {
+      const clean = stripTaskFromDate(stripTaskPriority(text).replace(DURATION_SUFFIX_RE, '')).trim()
+      if (!clean) throw new Error('任务内容不能为空')
+      const relPath = await createTaskFile(projectName, dateStr)
+      const { content } = await readVaultFile(relPath)
+      const parsed = parseTaskFile(content)
+      const key = taskMatchKey(clean)
+      const existing = parsed.tasks.find((t) => taskMatchKey(t.text) === key)
+
+      if (existing) {
+        const { lines, eol } = splitLines(content)
+        let line = lines[existing.lineIndex]!
+        if (opts?.checked !== undefined && existing.checked !== opts.checked) {
+          line = toggleCheckboxLine(line, opts.minutes ?? undefined)
+        } else if (opts?.minutes !== undefined) {
+          line = setCheckboxMinutes(line, opts.minutes)
+        }
+        lines[existing.lineIndex] = line
+        await writeVaultFile(relPath, joinLines(lines, eol))
+        return relPath
+      }
+
+      const checkMark = opts?.checked ? 'x' : ' '
+      const minsSuffix =
+        typeof opts?.minutes === 'number' && Number.isFinite(opts.minutes) && opts.minutes > 0
+          ? `（${Math.round(opts.minutes)} min）`
+          : ''
+      const newLine = `- [${checkMark}] [${priorityToLabel(priority)}] ${clean}${minsSuffix}`
+      await writeVaultFile(relPath, appendLineToSection(content, '任务', newLine))
+      return relPath
+    },
+
+    async carryOverTasks(projectName, dateStr, items) {
+      const validItems = items
+        .map((it) => ({
+          clean: stripTaskFromDate(
+            stripTaskPriority(it.text).replace(DURATION_SUFFIX_RE, ''),
+          ).trim(),
+          priority: it.priority,
+          fromLabel: /^\d{2}-\d{2}$/.test(it.fromLabel.trim())
+            ? it.fromLabel.trim()
+            : dateStr.slice(5),
+        }))
+        .filter((it) => it.clean.length > 0)
+      if (validItems.length === 0) throw new Error('没有可顺延的任务')
+
+      const relPath = await createTaskFile(projectName, dateStr)
+      let { content } = await readVaultFile(relPath)
+      const existingKeys = new Set(parseTaskFile(content).tasks.map((t) => taskMatchKey(t.text)))
+
+      for (const item of validItems) {
+        const key = taskMatchKey(item.clean)
+        if (!key || existingKeys.has(key)) continue
+        existingKeys.add(key)
+        const line = `- [ ] [${priorityToLabel(item.priority)}] ${item.clean}（来自 ${item.fromLabel}）`
+        content = appendLineToSection(content, '任务', line)
+      }
+      await writeVaultFile(relPath, content)
+      return relPath
     },
 
     async updateTaskFileStatus(relPath, status) {

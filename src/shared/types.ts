@@ -31,6 +31,20 @@ export interface TaskItem {
   rawLine: string
 }
 
+export interface RecurringTaskItem {
+  text: string
+  priority: TaskPriority
+}
+
+export interface CarryOverTaskItem {
+  sourceDate: string
+  fromLabel: string
+  sourceRelPath: string
+  sourceLineIndex: number
+  text: string
+  priority: TaskPriority
+}
+
 export interface ProjectTaskGroup {
   projectName: string
   projectStatus: ProjectStatus
@@ -44,6 +58,8 @@ export interface ProjectTaskGroup {
   logs: string[]
   reflections: string[]
   totalMinutes: number
+  recurringTasks: RecurringTaskItem[]
+  carryOverTasks: CarryOverTaskItem[]
 }
 
 export interface FormatWarning {

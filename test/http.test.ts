@@ -180,6 +180,69 @@ describe('Life Wiki Host HTTP Seam (/api/life-wiki/*)', () => {
         false,
       )
 
+      // 5b. Test recurring & carry-over HTTP routes
+      const recRes = (await (
+        await fetch(`${baseUrl}/api/life-wiki/tasks/recurring`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-life-wiki': '1' },
+          body: JSON.stringify({
+            projectName: sampleProject,
+            text: '每天整理收件箱',
+            priority: 'high',
+            enabled: true,
+          }),
+        })
+      ).json()) as { ok: boolean; data: { updated: boolean } }
+      assert.equal(recRes.ok, true)
+
+      const matRes = (await (
+        await fetch(`${baseUrl}/api/life-wiki/tasks/materialize-recurring`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-life-wiki': '1' },
+          body: JSON.stringify({
+            projectName: sampleProject,
+            text: '每天整理收件箱',
+            priority: 'high',
+            date: '2026-11-24',
+            checked: true,
+            minutes: 15,
+          }),
+        })
+      ).json()) as { ok: boolean; data: { relPath: string } }
+      assert.equal(matRes.ok, true)
+
+      const carryRes = (await (
+        await fetch(`${baseUrl}/api/life-wiki/tasks/carry-over`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-life-wiki': '1' },
+          body: JSON.stringify({
+            projectName: sampleProject,
+            date: '2026-11-24',
+            items: [{ text: '昨日遗留事项', priority: 'medium', fromLabel: '11-23' }],
+          }),
+        })
+      ).json()) as { ok: boolean; data: { relPath: string } }
+      assert.equal(carryRes.ok, true)
+
+      const snapAfterRec = (await (
+        await fetch(`${baseUrl}/api/life-wiki/snapshot?date=2026-11-24`)
+      ).json()) as {
+        ok: boolean
+        data: {
+          today: {
+            groups: Array<{
+              projectName: string
+              recurringTasks: Array<{ text: string }>
+              tasks: Array<{ text: string; checked: boolean; fromDate: string | null }>
+            }>
+          }
+        }
+      }
+      const grpRec = snapAfterRec.data.today.groups.find((g) => g.projectName === sampleProject)!
+      assert.equal(grpRec.recurringTasks[0]?.text, '每天整理收件箱')
+      assert.ok(grpRec.tasks.some((t) => t.text.includes('每天整理收件箱') && t.checked))
+      assert.ok(grpRec.tasks.some((t) => t.text.includes('昨日遗留事项') && t.fromDate === '11-23'))
+
       // 6. Browse directories and serve binary image via /file/raw with dsh-app:// origin
       const browseRes = (await (
         await fetch(`${baseUrl}/api/life-wiki/fs/browse?path=${encodeURIComponent(tmpRoot)}`, {

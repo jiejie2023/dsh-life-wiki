@@ -645,4 +645,82 @@ describe('LifeWiki Full Manual Closed-Loop (Seam 1B)', () => {
       assert.ok(notion.files.some((f) => f.relPath === 'raw/me/notion/goals/年度目标.md'))
     })
   })
+
+  it('supports daily recurring tasks in project homepage and non-destructive carry-over from prior day', async () => {
+    await withTempDir(async (dir) => {
+      const day1 = new Date('2026-11-25T10:00:00+08:00')
+      await initializeVault(dir, { withSample: false, initGit: false, now: day1 })
+      const engine = createLifeWikiEngine(dir, { now: () => day1 })
+      await engine.createProject({ name: '内容运营', area: '工作' })
+
+      // Day 1: set 2 recurring tasks -> stored cleanly under ## 每日重复 before ## 总结
+      await engine.setRecurringTask('内容运营', '发布朋友圈', 'medium', true)
+      await engine.setRecurringTask('内容运营', '剪辑短视频', 'high', true)
+      // Update priority of existing recurring task
+      await engine.setRecurringTask('内容运营', '发布朋友圈', 'high', true)
+
+      let homeRaw = await readFile(join(dir, 'projects/内容运营/内容运营.md'), 'utf8')
+      assert.match(homeRaw, /## 每日重复[\s\S]*- \[高\] 发布朋友圈[\s\S]*- \[高\] 剪辑短视频[\s\S]*## 总结/)
+
+      // On Day 1 (11-25), add an unfinished normal task + an already-completed recurring task + an already-carried task
+      await engine.addTask('内容运营', '选题脚本制作', '2026-11-25', 'high')
+      await engine.addTask('内容运营', '已经完成的普通任务', '2026-11-25', 'low')
+      await engine.addTask('内容运营', '发布朋友圈', '2026-11-25', 'high')
+      const day1Snap = await engine.getSnapshot('2026-11-25')
+      const d1Tasks = day1Snap.today.groups.find((g) => g.projectName === '内容运营')!.tasks
+      const doneNormal = d1Tasks.find((t) => t.text.includes('已经完成的普通任务'))!
+      await engine.toggleTask('projects/内容运营/01_tasks/2026-11-25.md', doneNormal.lineIndex, 20)
+
+      // Older task (> 7 days ago) should NOT trigger carry-over when a prior day within 7 days exists or on day 9
+      await engine.addTask('内容运营', '很久以前的旧任务', '2026-11-10', 'low')
+
+      // Check Day 2 (2026-11-26): today file does NOT exist yet!
+      const day2Snap = await engine.getSnapshot('2026-11-26')
+      const d2Grp = day2Snap.today.groups.find((g) => g.projectName === '内容运营')!
+      assert.equal(d2Grp.exists, false)
+      assert.equal(d2Grp.recurringTasks.length, 2)
+      // Carry-over excludes completed tasks and recurring tasks ('发布朋友圈')
+      assert.equal(d2Grp.carryOverTasks.length, 1)
+      assert.equal(d2Grp.carryOverTasks[0]?.text, '选题脚本制作')
+      assert.equal(d2Grp.carryOverTasks[0]?.fromLabel, '11-25')
+
+      // Snapshot read must NOT materialize 2026-11-26.md on disk
+      await assert.rejects(() => readFile(join(dir, 'projects/内容运营/01_tasks/2026-11-26.md'), 'utf8'))
+
+      // Verify Day 1 file stayed untouched even after carrying over to Day 2
+      const d1Before = await readFile(join(dir, 'projects/内容运营/01_tasks/2026-11-25.md'), 'utf8')
+      const d2Rel = await engine.carryOverTasks('内容运营', '2026-11-26', [
+        { text: '选题脚本制作', priority: 'high', fromLabel: '11-25' },
+      ])
+      assert.equal(d2Rel, 'projects/内容运营/01_tasks/2026-11-26.md')
+      const d1After = await readFile(join(dir, 'projects/内容运营/01_tasks/2026-11-25.md'), 'utf8')
+      assert.equal(d1After, d1Before)
+
+      // Materialize one recurring task as checked with 30 min
+      await engine.materializeRecurringTask('内容运营', '剪辑短视频', 'high', '2026-11-26', {
+        checked: true,
+        minutes: 30,
+      })
+
+      const d2Raw = await readFile(join(dir, d2Rel), 'utf8')
+      assert.equal(parseTaskFile(d2Raw).valid, true)
+      assert.match(d2Raw, /- \[ \] \[高\] 选题脚本制作（来自 11-25）/)
+      assert.match(d2Raw, /- \[x\] \[高\] 剪辑短视频（30 min）/)
+
+      // Editing carried-over task preserves （来自 11-25） tag
+      const afterSnap = await engine.getSnapshot('2026-11-26')
+      const afterGrp = afterSnap.today.groups.find((g) => g.projectName === '内容运营')!
+      assert.equal(afterGrp.carryOverTasks.length, 0)
+      const carriedTask = afterGrp.tasks.find((t) => t.text.includes('选题脚本制作'))!
+      await engine.updateTaskText(d2Rel, carriedTask.lineIndex, '选题脚本制作-定稿')
+      const d2EditedRaw = await readFile(join(dir, d2Rel), 'utf8')
+      assert.match(d2EditedRaw, /- \[ \] \[高\] 选题脚本制作-定稿（来自 11-25）/)
+
+      // Removing all recurring tasks cleanly removes the ## 每日重复 section
+      await engine.setRecurringTask('内容运营', '发布朋友圈', 'high', false)
+      await engine.setRecurringTask('内容运营', '剪辑短视频', 'high', false)
+      homeRaw = await readFile(join(dir, 'projects/内容运营/内容运营.md'), 'utf8')
+      assert.doesNotMatch(homeRaw, /## 每日重复/)
+    })
+  })
 })

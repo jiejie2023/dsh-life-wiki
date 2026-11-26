@@ -1,17 +1,20 @@
 import { isAbsolute, normalize, relative, resolve } from 'node:path'
 import {
   DURATION_SUFFIX_RE,
+  FROM_DATE_SUFFIX_RE,
   mergeEditedTaskBody,
   parseFromDate,
   parseTaskDuration,
   parseTaskPriority,
   priorityToLabel,
   stripTaskPriority,
+  taskMatchKey,
 } from '../shared/taskFormat.ts'
 import type {
   InboxItem,
   PlanItem,
   ProjectStatus,
+  RecurringTaskItem,
   ReviewStatus,
   TaskFileStatus,
   TaskItem,
@@ -332,6 +335,71 @@ export function parsePlanItems(lines: string[]): PlanItem[] {
     })
   }
   return items
+}
+
+export function parseRecurringTasks(lines: string[]): RecurringTaskItem[] {
+  const sec = findSection(lines, '每日重复')
+  if (!sec) return []
+  const items: RecurringTaskItem[] = []
+  const seen = new Set<string>()
+  for (let i = sec.startLine; i < sec.endLine; i += 1) {
+    const rawLine = lines[i] ?? ''
+    const match = /^-\s+(?:\[[ xX]\]\s+)?(.+)$/.exec(rawLine.trim())
+    if (!match) continue
+    const rawBody = match[1]!.trim()
+    const priority = parseTaskPriority(rawBody)
+    const text = stripTaskPriority(rawBody)
+      .replace(DURATION_SUFFIX_RE, '')
+      .replace(FROM_DATE_SUFFIX_RE, ' ')
+      .trim()
+    if (!text) continue
+    const key = taskMatchKey(text)
+    if (seen.has(key)) continue
+    seen.add(key)
+    items.push({ text, priority })
+  }
+  return items
+}
+
+export function updateRecurringTasksSection(content: string, items: RecurringTaskItem[]): string {
+  const { lines, eol } = splitLines(content)
+  const sec = findSection(lines, '每日重复')
+
+  if (items.length === 0) {
+    if (!sec) return content
+    const next = [...lines]
+    next.splice(sec.headingLine, sec.endLine - sec.headingLine)
+    // Collapse double blank lines left behind where the section was removed
+    let idx = Math.max(0, sec.headingLine - 1)
+    while (
+      idx < next.length - 1 &&
+      (next[idx] ?? '').trim() === '' &&
+      (next[idx + 1] ?? '').trim() === ''
+    ) {
+      next.splice(idx, 1)
+    }
+    return joinLines(next, eol)
+  }
+
+  const bodyLines = items.map((it) => `- [${priorityToLabel(it.priority)}] ${it.text}`)
+  if (sec) {
+    return replaceSectionBody(content, '每日重复', bodyLines)
+  }
+
+  const next = [...lines]
+  const summarySec = findSection(next, '总结')
+  if (summarySec) {
+    const insertLines = ['## 每日重复', '', ...bodyLines, '']
+    if (summarySec.headingLine > 0 && (next[summarySec.headingLine - 1] ?? '').trim() !== '') {
+      insertLines.unshift('')
+    }
+    next.splice(summarySec.headingLine, 0, ...insertLines)
+    return joinLines(next, eol)
+  }
+
+  if (next.length > 0 && next[next.length - 1]?.trim() !== '') next.push('')
+  next.push('## 每日重复', '', ...bodyLines, '')
+  return joinLines(next, eol)
 }
 
 export function parseInbox(content: string): { items: InboxItem[]; proposals: string[] } {

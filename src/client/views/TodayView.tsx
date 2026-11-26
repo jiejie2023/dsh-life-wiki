@@ -1,8 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
-import { applyOptimisticTaskTextEdit } from '../../shared/taskFormat.ts'
+import {
+  applyOptimisticTaskTextEdit,
+  stripTaskFromDate,
+  taskMatchKey,
+} from '../../shared/taskFormat.ts'
 import type {
   BoardSnapshot,
+  CarryOverTaskItem,
   ProjectTaskGroup,
+  RecurringTaskItem,
   TaskFileStatus,
   TaskPriority,
 } from '../../shared/types.ts'
@@ -104,7 +110,9 @@ export function TodayView({
         g.tasks.length > 0 ||
         g.logs.length > 0 ||
         g.reflections.length > 0 ||
-        (g.exists && !g.valid)
+        (g.exists && !g.valid) ||
+        (isToday &&
+          ((g.recurringTasks?.length ?? 0) > 0 || (g.carryOverTasks?.length ?? 0) > 0))
       if (hasContent || revealedProjects[g.projectName]) {
         active.push(g)
       } else {
@@ -112,7 +120,7 @@ export function TodayView({
       }
     }
     return { activeGroups: active, idleGroups: idle }
-  }, [groups, revealedProjects])
+  }, [groups, revealedProjects, isToday])
 
   const handleDiaryAppend = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -249,6 +257,138 @@ export function TodayView({
               ...g,
               tasks: nextTasks,
               totalMinutes: nextTasks.reduce((s, t) => s + (t.minutes ?? 0), 0),
+            }
+          }),
+        },
+      }),
+    })
+  }
+
+  const handleToggleRecurring = (
+    group: ProjectTaskGroup,
+    text: string,
+    priority: TaskPriority,
+    enabled: boolean,
+  ) => {
+    const clean = stripTaskFromDate(text).trim()
+    const key = taskMatchKey(clean)
+    void onRunAction(() => api.setRecurringTask(group.projectName, clean, priority, enabled), {
+      toast: enabled ? '已设为每日重复' : '已取消每日重复',
+      optimistic: (prev) => ({
+        ...prev,
+        today: {
+          ...prev.today,
+          groups: prev.today.groups.map((g) => {
+            if (g.projectName !== group.projectName) return g
+            const cur = g.recurringTasks ?? []
+            const nextRec = enabled
+              ? cur.some((r) => taskMatchKey(r.text) === key)
+                ? cur.map((r) => (taskMatchKey(r.text) === key ? { text: clean, priority } : r))
+                : [...cur, { text: clean, priority }]
+              : cur.filter((r) => taskMatchKey(r.text) !== key)
+            return { ...g, recurringTasks: nextRec }
+          }),
+        },
+      }),
+    })
+  }
+
+  const handleMaterializeRecurring = (
+    group: ProjectTaskGroup,
+    item: RecurringTaskItem,
+    opts: { checked?: boolean; minutes?: number | null; nextText?: string },
+  ) => {
+    const targetText = opts.nextText?.trim() || item.text
+    const key = taskMatchKey(targetText)
+    void onRunAction(
+      () =>
+        api.materializeRecurringTask(group.projectName, targetText, item.priority, selectedDate, {
+          checked: opts.checked,
+          minutes: opts.minutes,
+        }),
+      {
+        optimistic: (prev) => ({
+          ...prev,
+          today: {
+            ...prev.today,
+            groups: prev.today.groups.map((g) => {
+              if (g.fileRelPath !== group.fileRelPath) return g
+              const existsInList = g.tasks.some((t) => taskMatchKey(t.text) === key)
+              const minsSuffix =
+                typeof opts.minutes === 'number' && opts.minutes > 0
+                  ? `（${Math.round(opts.minutes)} min）`
+                  : ''
+              const nextTasks = existsInList
+                ? g.tasks.map((t) =>
+                    taskMatchKey(t.text) === key
+                      ? {
+                          ...t,
+                          checked: opts.checked ?? t.checked,
+                          minutes: opts.minutes !== undefined ? opts.minutes : t.minutes,
+                        }
+                      : t,
+                  )
+                : [
+                    ...g.tasks,
+                    {
+                      lineIndex: Date.now(),
+                      checked: Boolean(opts.checked),
+                      text: `[${priorityLabel(item.priority)}] ${targetText}${minsSuffix}`,
+                      priority: item.priority,
+                      minutes: opts.minutes ?? null,
+                      fromDate: null,
+                      rawLine: `- [${opts.checked ? 'x' : ' '}] [${priorityLabel(item.priority)}] ${targetText}${minsSuffix}`,
+                    },
+                  ]
+              return {
+                ...g,
+                exists: true,
+                status: g.status ?? 'doing',
+                tasks: nextTasks,
+                totalMinutes: nextTasks.reduce((s, t) => s + (t.minutes ?? 0), 0),
+              }
+            }),
+          },
+        }),
+      },
+    )
+  }
+
+  const handleCarryOver = (group: ProjectTaskGroup, items: CarryOverTaskItem[]) => {
+    const payload = items.map((it) => ({
+      text: it.text,
+      priority: it.priority,
+      fromLabel: it.fromLabel,
+    }))
+    const broughtKeys = new Set(items.map((it) => taskMatchKey(it.text)))
+    void onRunAction(() => api.carryOverTasks(group.projectName, selectedDate, payload), {
+      toast: items.length > 1 ? `已带入 ${items.length} 项任务` : '已带入今日',
+      optimistic: (prev) => ({
+        ...prev,
+        today: {
+          ...prev.today,
+          groups: prev.today.groups.map((g) => {
+            if (g.fileRelPath !== group.fileRelPath) return g
+            const existingKeys = new Set(g.tasks.map((t) => taskMatchKey(t.text)))
+            const additions = items
+              .filter((it) => !existingKeys.has(taskMatchKey(it.text)))
+              .map((it, idx) => ({
+                lineIndex: Date.now() + idx,
+                checked: false,
+                text: `[${priorityLabel(it.priority)}] ${it.text}（来自 ${it.fromLabel}）`,
+                priority: it.priority,
+                minutes: null,
+                fromDate: it.fromLabel,
+                rawLine: `- [ ] [${priorityLabel(it.priority)}] ${it.text}（来自 ${it.fromLabel}）`,
+              }))
+            return {
+              ...g,
+              exists: true,
+              status: g.status ?? 'doing',
+              tasks: [...g.tasks, ...additions],
+              carryOverTasks: (g.carryOverTasks ?? []).filter(
+                (c) => !broughtKeys.has(taskMatchKey(c.text)),
+              ),
             }
           }),
         },
@@ -471,12 +611,16 @@ export function TodayView({
               key={group.projectName}
               group={group}
               title={group.projectName}
+              isToday={isToday}
               autoFocusAdd={focusProject === group.projectName}
               onToggleTask={handleToggleTask}
               onSetMinutes={handleSetMinutes}
               onSetPriority={handleSetPriority}
               onUpdateTaskText={handleUpdateTaskText}
               onDeleteTask={handleDeleteTask}
+              onToggleRecurring={handleToggleRecurring}
+              onMaterializeRecurring={handleMaterializeRecurring}
+              onCarryOver={handleCarryOver}
               onAddTask={handleAddTask}
               onSelectStatus={handleSelectStatus}
               onAppendNote={handleAppendNote}
