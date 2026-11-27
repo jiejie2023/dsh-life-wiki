@@ -164,6 +164,7 @@ export interface LifeWikiEngine {
   }): Promise<string>
   archiveProject(projectName: string, finalStatus: 'done' | 'cancel'): Promise<string>
   restoreProject(projectName: string): Promise<string>
+  renameProject(projectName: string, newName: string): Promise<{ name: string; relPath: string }>
   updateProjectMeta(
     projectName: string,
     patch: {
@@ -1800,6 +1801,101 @@ export function createLifeWikiEngine(
         await writeVaultFile(homeRel, updateFrontmatterFields(content, { status: 'doing' }))
       }
       return `projects/${safe}`
+    },
+
+    async renameProject(projectName, newName) {
+      const safeOld = sanitizeSegment(projectName)
+      if (RESERVED_PROJECT_DIRS.has(safeOld.toLowerCase())) {
+        throw new Error(`保留目录不可重命名：${safeOld}`)
+      }
+      const trimmed = newName.trim()
+      if (!trimmed) throw new Error('项目名称不能为空')
+      if (/[<>:"/\\|?*\x00-\x1F]/.test(trimmed)) {
+        throw new Error('项目名称不能包含特殊字符 <>:"/\\|?*')
+      }
+      if (trimmed.endsWith('.')) {
+        throw new Error('项目名称不能以点号结尾')
+      }
+      const safeNew = sanitizeSegment(trimmed)
+      if (RESERVED_PROJECT_DIRS.has(safeNew.toLowerCase())) {
+        throw new Error(`保留目录名不可使用：${safeNew}`)
+      }
+
+      const srcDir = resolveVaultPath(rootDir, `projects/${safeOld}`).absPath
+      if (!(await exists(srcDir))) throw new Error(`找不到项目：${safeOld}`)
+
+      const nextHomeRel = `projects/${safeNew}/${safeNew}.md`
+      if (safeOld === safeNew) {
+        return { name: safeOld, relPath: nextHomeRel }
+      }
+
+      const dstDir = resolveVaultPath(rootDir, `projects/${safeNew}`).absPath
+      const isCaseOnly = safeOld.toLowerCase() === safeNew.toLowerCase()
+      if (!isCaseOnly && (await exists(dstDir))) {
+        throw Object.assign(new Error(`项目已存在：${safeNew}`), { statusCode: 409 })
+      }
+      const oldHomeInSrc = join(srcDir, `${safeOld}.md`)
+      const newHomeInSrc = join(srcDir, `${safeNew}.md`)
+      if (!isCaseOnly && (await exists(oldHomeInSrc)) && (await exists(newHomeInSrc))) {
+        throw Object.assign(new Error(`项目内已存在同名文件：${safeNew}.md`), { statusCode: 409 })
+      }
+
+      const renameCaseSafe = async (fromPath: string, toPath: string, tmpSibling: string) => {
+        if (isCaseOnly) {
+          await rename(fromPath, tmpSibling)
+          try {
+            await rename(tmpSibling, toPath)
+          } catch (err) {
+            await rename(tmpSibling, fromPath).catch(() => {})
+            throw err
+          }
+        } else {
+          await rename(fromPath, toPath)
+        }
+      }
+
+      const tmpDir = resolveVaultPath(rootDir, `projects/.life-wiki-rename-${randomUUID()}`).absPath
+      await renameCaseSafe(srcDir, dstDir, tmpDir)
+
+      try {
+        const oldHomeInDst = join(dstDir, `${safeOld}.md`)
+        const newHomeInDst = join(dstDir, `${safeNew}.md`)
+        if (await exists(oldHomeInDst)) {
+          const tmpHome = join(dstDir, `.life-wiki-rename-${randomUUID()}.md`)
+          await renameCaseSafe(oldHomeInDst, newHomeInDst, tmpHome)
+        }
+      } catch (err) {
+        const rollbackTmp = resolveVaultPath(
+          rootDir,
+          `projects/.life-wiki-rollback-${randomUUID()}`,
+        ).absPath
+        await renameCaseSafe(dstDir, srcDir, rollbackTmp).catch(() => {})
+        throw err
+      }
+
+      // Sync project path references in wiki/*.md per schema rules
+      const wikiDir = join(rootDir, 'wiki')
+      if (await exists(wikiDir)) {
+        const wikiFiles = await readdir(wikiDir).catch(() => [] as string[])
+        const oldPrefix = `projects/${safeOld}/`
+        const oldHomePrefix = `projects/${safeOld}/${safeOld}.md`
+        const newPrefix = `projects/${safeNew}/`
+        const newHomePrefix = `projects/${safeNew}/${safeNew}.md`
+        for (const fileName of wikiFiles) {
+          if (!fileName.toLowerCase().endsWith('.md')) continue
+          const wikiRel = `wiki/${fileName}`
+          const orig = await readUtf8IfExists(join(wikiDir, fileName))
+          if (!orig || !orig.includes(oldPrefix)) continue
+          const next = orig
+            .replaceAll(oldHomePrefix, newHomePrefix)
+            .replaceAll(oldPrefix, newPrefix)
+          if (next !== orig) {
+            await writeVaultFile(wikiRel, next, orig)
+          }
+        }
+      }
+
+      return { name: safeNew, relPath: nextHomeRel }
     },
 
     async updateProjectMeta(projectName, patch) {

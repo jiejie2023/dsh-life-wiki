@@ -417,6 +417,36 @@ const CSS = `
   color: var(--lw-text);
 }
 
+.lw-h1-editable {
+  cursor: text;
+  padding: 2px 6px;
+  margin: -2px -6px;
+  border-radius: 7px;
+  transition: background 0.14s;
+}
+
+.lw-h1-editable:hover {
+  background: var(--lw-hover);
+}
+
+.lw-h1-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: inherit;
+  font-size: 22px;
+  font-weight: 650;
+  letter-spacing: -0.025em;
+  line-height: 1.35;
+  color: var(--lw-text);
+  background: var(--lw-surface);
+  border: 1px solid var(--lw-accent);
+  border-radius: 7px;
+  padding: 1px 8px;
+  margin: -2px -8px;
+  outline: none;
+  box-shadow: var(--lw-shadow-focus);
+}
+
 .lw-section-head {
   display: flex;
   align-items: center;

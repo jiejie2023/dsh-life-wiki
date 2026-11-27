@@ -125,6 +125,14 @@ export function ProjectsView({
   const skipPlanBlurRef = useRef(false)
   const [goalDraft, setGoalDraft] = useState<string | null>(null)
   const goalRef = useRef<HTMLTextAreaElement | null>(null)
+  const [editingTitle, setEditingTitle] = useState(false)
+  const [titleDraft, setTitleDraft] = useState('')
+  const titleInputRef = useRef<HTMLInputElement | null>(null)
+  const titleCommitLockRef = useRef(false)
+  const titleCancelledRef = useRef(false)
+  useEffect(() => {
+    setEditingTitle(false)
+  }, [selectedProjectName])
 
   // Compact metadata popovers inside detail view
   const [statusMenuOpen, setStatusMenuOpen] = useState(false)
@@ -1152,7 +1160,109 @@ export function ProjectsView({
         <div className="lw-stack" style={{ gap: 12 }}>
           <div className="lw-row" style={{ gap: 11 }}>
             <IconProjectPie ratio={totalPlan > 0 ? donePlan / totalPlan : 0} size={22} />
-            <h1 className="lw-h1">{activeDetail.name}</h1>
+            {!activeDetail.archived && editingTitle ? (
+              <input
+                ref={titleInputRef}
+                className="lw-h1-input"
+                type="text"
+                aria-label="修改项目名称"
+                value={titleDraft}
+                onChange={(e) => setTitleDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing) return
+                  if (e.key === 'Enter') {
+                    e.preventDefault()
+                    e.currentTarget.blur()
+                  } else if (e.key === 'Escape') {
+                    e.preventDefault()
+                    titleCancelledRef.current = true
+                    setEditingTitle(false)
+                    setTitleDraft(activeDetail.name)
+                  }
+                }}
+                onBlur={() => {
+                  if (titleCancelledRef.current) {
+                    titleCancelledRef.current = false
+                    return
+                  }
+                  if (!document.hasFocus()) return
+                  if (titleCommitLockRef.current) return
+                  const nextName = titleDraft.trim()
+                  const oldName = activeDetail.name
+                  if (!nextName || nextName === oldName) {
+                    setEditingTitle(false)
+                    setTitleDraft(oldName)
+                    return
+                  }
+                  titleCommitLockRef.current = true
+                  setEditingTitle(false)
+                  setSelectedProjectName(nextName)
+                  void onRunAction(
+                    async () => {
+                      const renamed = await api.renameProject(oldName, nextName)
+                      setSelectedProjectName(renamed.name)
+                      setHistoricalTaskData((prev) =>
+                        prev && prev.projectName === oldName ? null : prev,
+                      )
+                    },
+                    {
+                      toast: `已重命名为「${nextName}」`,
+                      optimistic: (prev) => ({
+                        ...prev,
+                        projects: prev.projects.map((p) =>
+                          p.name === oldName
+                            ? {
+                                ...p,
+                                name: nextName,
+                                dirRelPath: `projects/${nextName}`,
+                                homepageRelPath: `projects/${nextName}/${nextName}.md`,
+                                resourcesRelPath: `projects/${nextName}/02_resources/resources.md`,
+                                outputsRelPath: `projects/${nextName}/04_outputs/outputs.md`,
+                              }
+                            : p,
+                        ),
+                        today: {
+                          ...prev.today,
+                          groups: prev.today.groups.map((g) =>
+                            g.projectName === oldName
+                              ? {
+                                  ...g,
+                                  projectName: nextName,
+                                  fileRelPath: g.fileRelPath.replace(
+                                    `projects/${oldName}/`,
+                                    `projects/${nextName}/`,
+                                  ),
+                                }
+                              : g,
+                          ),
+                        },
+                      }),
+                    },
+                  ).then((ok) => {
+                    if (!ok) setSelectedProjectName(oldName)
+                    titleCommitLockRef.current = false
+                  })
+                }}
+              />
+            ) : !activeDetail.archived ? (
+              <h1
+                className="lw-h1 lw-h1-editable"
+                title="点击修改项目名称"
+                onClick={() => {
+                  titleCancelledRef.current = false
+                  setTitleDraft(activeDetail.name)
+                  setEditingTitle(true)
+                  setTimeout(() => {
+                    titleInputRef.current?.focus()
+                    titleInputRef.current?.select()
+                  }, 0)
+                }}
+              >
+                {activeDetail.name}
+              </h1>
+            ) : (
+              <h1 className="lw-h1">{activeDetail.name}</h1>
+            )}
           </div>
 
           <div className="lw-meta-strip">

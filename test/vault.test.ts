@@ -811,4 +811,43 @@ describe('Life Wiki data preservation', () => {
       assert.match((await engine.readFile(review)).content, /本周进展/)
     })
   })
+
+  it('renames projects safely with homepage, wiki links, case-only rename, and conflict guards', async () => {
+    await withTempDir(async (dir) => {
+      await initializeVault(dir, { withSample: false, initGit: false, now })
+      const engine = createLifeWikiEngine(dir, { now: () => now })
+      await engine.createProject({ name: 'AI-Native建造者', area: '人生方向' })
+      await engine.createProject({ name: '已有项目', area: '工作' })
+      await engine.addTask('AI-Native建造者', '解剖一个 Skill', day, 'high')
+      await engine.createWikiPage(
+        'AI学习笔记',
+        '见 [项目主页](../projects/AI-Native建造者/AI-Native建造者.md) 与 [任务](../projects/AI-Native建造者/01_tasks/2026-11-26.md)',
+        ['projects/AI-Native建造者/AI-Native建造者.md'],
+      )
+
+      // Rejects reserved names, illegal characters, and duplicate project names
+      await assert.rejects(engine.renameProject('AI-Native建造者', '00_ideas'), /保留目录/)
+      await assert.rejects(engine.renameProject('AI-Native建造者', '99_archives'), /保留目录/)
+      await assert.rejects(engine.renameProject('AI-Native建造者', 'bad/name'), /特殊字符/)
+      await assert.rejects(engine.renameProject('AI-Native建造者', '已有项目'), /项目已存在/)
+
+      // Standard rename updates folder, homepage file, tasks, and wiki references
+      const renamed = await engine.renameProject('AI-Native建造者', 'ai-native')
+      assert.equal(renamed.name, 'ai-native')
+      assert.equal(renamed.relPath, 'projects/ai-native/ai-native.md')
+      assert.match((await engine.readFile('projects/ai-native/ai-native.md')).content, /人生方向/)
+      assert.match((await engine.readFile(`projects/ai-native/01_tasks/${day}.md`)).content, /解剖一个 Skill/)
+      const wikiText = (await engine.readFile('wiki/AI学习笔记.md')).content
+      assert.match(wikiText, /projects\/ai-native\/ai-native\.md/)
+      assert.match(wikiText, /projects\/ai-native\/01_tasks\/2026-11-26\.md/)
+      assert.doesNotMatch(wikiText, /AI-Native建造者/)
+
+      // Case-only rename works reliably even on Windows/macOS case-insensitive filesystems
+      const cased = await engine.renameProject('ai-native', 'AI-Native')
+      assert.equal(cased.name, 'AI-Native')
+      const snap = await engine.getSnapshot(day)
+      assert.ok(snap.projects.some((p) => p.name === 'AI-Native'))
+      assert.ok(!snap.projects.some((p) => p.name === 'ai-native'))
+    })
+  })
 })

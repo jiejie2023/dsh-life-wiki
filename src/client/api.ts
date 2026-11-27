@@ -186,6 +186,8 @@ export const api = {
     apiPost<{ relPath: string }>('/project/archive', { projectName, finalStatus }),
   restoreProject: (projectName: string) =>
     apiPost<{ relPath: string }>('/project/restore', { projectName }),
+  renameProject: (projectName: string, newName: string) =>
+    apiPost<{ name: string; relPath: string }>('/project/rename', { projectName, newName }),
   updateProjectMeta: (
     projectName: string,
     patch: {

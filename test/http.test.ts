@@ -320,6 +320,14 @@ it('rejects stale vault, document and checkbox writes through the actual handler
     await writeFile(join(b, rel), initial)
     assert.equal(await post('file/write', a, { path: rel, content: 'wrong vault', expectedContent: initial }), 409)
     assert.equal(await readFile(join(b, rel), 'utf8'), initial)
+
+    // Verify /project/rename route works and rejects duplicate target with 409
+    await mkdir(join(b, 'projects', '旧项目'), { recursive: true })
+    await writeFile(join(b, 'projects', '旧项目', '旧项目.md'), '---\nstatus: doing\narea: 工作\n---\n')
+    await mkdir(join(b, 'projects', '占用名'), { recursive: true })
+    assert.equal(await post('project/rename', b, { projectName: '旧项目', newName: '占用名' }), 409)
+    assert.equal(await post('project/rename', b, { projectName: '旧项目', newName: '新项目' }), 200)
+    assert.match(await readFile(join(b, 'projects', '新项目', '新项目.md'), 'utf8'), /status: doing/)
   } finally {
     await rm(tmp, { recursive: true, force: true })
   }

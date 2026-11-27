@@ -474,6 +474,12 @@ export function createHttpHandler(
               relPath: await engine.restoreProject(String(body.projectName ?? '')),
             }
 
+          case '/api/life-wiki/project/rename':
+            return engine.renameProject(
+              String(body.projectName ?? ''),
+              String(body.newName ?? ''),
+            )
+
           case '/api/life-wiki/project/meta':
             await engine.updateProjectMeta(String(body.projectName ?? ''), {
               status:
