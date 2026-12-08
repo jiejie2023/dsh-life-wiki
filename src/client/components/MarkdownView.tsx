@@ -2,415 +2,139 @@ import React from 'react'
 import { rawFileUrl } from '../api.ts'
 
 interface MarkdownViewProps {
-  content: string
-  baseRelPath?: string
-  hideFrontmatter?: boolean
-  onOpenImage?: (src: string) => void
-  onOpenFile?: (relPath: string) => void
+  content: string; baseRelPath?: string; hideFrontmatter?: boolean
+  onOpenImage?: (src: string) => void; onOpenFile?: (relPath: string) => void
 }
 
 function resolveVaultRelPath(baseRelPath: string | undefined, target: string): string | null {
-  const withoutAnchor = target.trim().replace(/^<|>$/g, '').split('#')[0]?.trim() ?? ''
-  if (!withoutAnchor) return null
-  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(withoutAnchor)) return null
-  const normalizedTarget = withoutAnchor.replace(/\\/g, '/')
-  if (
-    normalizedTarget.startsWith('raw/') ||
-    normalizedTarget.startsWith('projects/') ||
-    normalizedTarget.startsWith('wiki/') ||
-    normalizedTarget.startsWith('system/')
-  ) {
-    return normalizedTarget
+  const clean = target.trim().replace(/^<|>$/g, '').split('#')[0]?.trim() ?? ''
+  if (!clean || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(clean)) return null
+  const norm = clean.replace(/\\/g, '/')
+  if (/^(?:raw|projects|wiki|system)\//.test(norm)) return norm
+  const segs = baseRelPath ? baseRelPath.replace(/\\/g, '/').split('/').slice(0, -1) : []
+  for (const p of norm.split('/')) {
+    if (!p || p === '.') continue
+    if (p === '..') { if (!segs.length) return null; segs.pop() } else segs.push(p)
   }
-  const baseDir = baseRelPath ? baseRelPath.replace(/\\/g, '/').split('/').slice(0, -1) : []
-  const segments = [...baseDir]
-  for (const part of normalizedTarget.split('/')) {
-    if (!part || part === '.') continue
-    if (part === '..') {
-      if (segments.length === 0) return null
-      segments.pop()
-    } else {
-      segments.push(part)
-    }
-  }
-  return segments.length > 0 ? segments.join('/') : null
+  return segs.length ? segs.join('/') : null
 }
 
-function resolveRelativeAsset(baseRelPath: string | undefined, target: string): string {
-  const cleaned = target.trim().replace(/^<|>$/g, '')
-  if (/^https?:\/\//i.test(cleaned) || cleaned.startsWith('data:')) return cleaned
-  const resolved = resolveVaultRelPath(baseRelPath, cleaned)
-  return resolved ? rawFileUrl(resolved) : cleaned
-}
-
-function stripLegacyHtmlTags(text: string): string {
-  return text.replace(/<\/?font\b[^>]*>/gi, '')
+function resolveAsset(baseRelPath: string | undefined, target: string): string {
+  const c = target.trim().replace(/^<|>$/g, '')
+  if (/^https?:\/\//i.test(c) || c.startsWith('data:')) return c
+  const r = resolveVaultRelPath(baseRelPath, c)
+  return r ? rawFileUrl(r) : c
 }
 
 function renderInline(
-  rawText: string,
-  baseRelPath: string | undefined,
-  onOpenImage?: (src: string) => void,
-  onOpenFile?: (relPath: string) => void,
+  rawText: string, baseRelPath?: string,
+  opts?: { compact?: boolean; onOpenImage?: (src: string) => void; onOpenFile?: (rel: string) => void },
 ): React.ReactNode[] {
-  const text = stripLegacyHtmlTags(rawText)
+  const text = rawText.replace(/<\/?font\b[^>]*>/gi, '')
   const nodes: React.ReactNode[] = []
-  const tokenRe =
-    /!\[([^\]]*)\]\(([^)]+)\)|\[([^\]]+)\]\(([^)]+)\)|`([^`]+)`|\*\*([^*]+)\*\*|\*([^*]+)\*/g
-  let lastIndex = 0
-  let match: RegExpExecArray | null
-  let key = 0
-
-  while ((match = tokenRe.exec(text)) !== null) {
-    if (match.index > lastIndex) nodes.push(text.slice(lastIndex, match.index))
-    if (match[1] !== undefined && match[2] !== undefined) {
-      const src = resolveRelativeAsset(baseRelPath, match[2])
-      nodes.push(
-        <img
-          key={`img-${key++}`}
-          src={src}
-          alt={match[1]}
-          onClick={() => onOpenImage?.(src)}
-          style={onOpenImage ? { cursor: 'zoom-in' } : undefined}
-        />,
-      )
-    } else if (match[3] !== undefined && match[4] !== undefined) {
-      const href = match[4].trim().replace(/^<|>$/g, '')
+  const re = opts?.compact
+    ? /\[([^\]]+)\]\(([^)]+)\)|`([^`]+)`|\*\*([^*]+)\*\*/g
+    : /!\[([^\]]*)\]\(([^)]+)\)|\[([^\]]+)\]\(([^)]+)\)|`([^`]+)`|\*\*([^*]+)\*\*|\*([^*]+)\*/g
+  let last = 0, m: RegExpExecArray | null, k = 0
+  const codeCls = opts?.compact ? 'lw-inline-code' : undefined
+  const linkCls = opts?.compact ? 'lw-inline-link' : undefined
+  while ((m = re.exec(text)) !== null) {
+    if (m.index > last) nodes.push(text.slice(last, m.index))
+    const imgAlt = opts?.compact ? undefined : m[1], imgSrc = opts?.compact ? undefined : m[2]
+    const lnkLabel = opts?.compact ? m[1] : m[3], lnkHref = opts?.compact ? m[2] : m[4]
+    const code = opts?.compact ? m[3] : m[5], bold = opts?.compact ? m[4] : m[6], italic = opts?.compact ? undefined : m[7]
+    if (imgAlt !== undefined && imgSrc !== undefined) {
+      const src = resolveAsset(baseRelPath, imgSrc)
+      nodes.push(<img key={k++} src={src} alt={imgAlt} onClick={() => opts?.onOpenImage?.(src)} style={opts?.onOpenImage ? { cursor: 'zoom-in' } : undefined} />)
+    } else if (lnkLabel !== undefined && lnkHref !== undefined) {
+      const href = lnkHref.trim().replace(/^<|>$/g, '')
       if (/^https?:\/\//i.test(href)) {
-        nodes.push(
-          <a
-            key={`a-${key++}`}
-            href={href}
-            target="_blank"
-            rel="noreferrer"
-            onClick={(e) => e.stopPropagation()}
-          >
-            {match[3]}
-          </a>,
-        )
+        nodes.push(<a key={k++} href={href} target="_blank" rel="noreferrer" className={linkCls} onClick={(e) => e.stopPropagation()}>{lnkLabel}</a>)
       } else {
-        const resolved = resolveVaultRelPath(baseRelPath, href)
-        if (onOpenFile && resolved && /\.(md|txt|json|yml|yaml)$/i.test(resolved)) {
-          nodes.push(
-            <button
-              key={`vl-${key++}`}
-              type="button"
-              className="lw-md-link"
-              title={resolved}
-              onClick={(e) => {
-                e.stopPropagation()
-                onOpenFile(resolved)
-              }}
-            >
-              {match[3]}
-            </button>,
-          )
-        } else {
-          nodes.push(<code key={`ref-${key++}`}>{match[3]}</code>)
-        }
+        const res = resolveVaultRelPath(baseRelPath, href)
+        if (opts?.onOpenFile && res && /\.(md|txt|json|yml|yaml)$/i.test(res)) {
+          nodes.push(<button key={k++} type="button" className="lw-md-link" title={res} onClick={(e) => { e.stopPropagation(); opts.onOpenFile!(res) }}>{lnkLabel}</button>)
+        } else nodes.push(<code key={k++} className={codeCls}>{lnkLabel}</code>)
       }
-    } else if (match[5] !== undefined) {
-      nodes.push(<code key={`code-${key++}`}>{match[5]}</code>)
-    } else if (match[6] !== undefined) {
-      nodes.push(<strong key={`b-${key++}`}>{match[6]}</strong>)
-    } else if (match[7] !== undefined) {
-      nodes.push(<em key={`i-${key++}`}>{match[7]}</em>)
-    }
-    lastIndex = tokenRe.lastIndex
+    } else if (code !== undefined) nodes.push(<code key={k++} className={codeCls}>{code}</code>)
+    else if (bold !== undefined) nodes.push(<strong key={k++}>{bold}</strong>)
+    else if (italic !== undefined) nodes.push(<em key={k++}>{italic}</em>)
+    last = re.lastIndex
   }
-  if (lastIndex < text.length) nodes.push(text.slice(lastIndex))
+  if (last < text.length) nodes.push(text.slice(last))
   return nodes
 }
 
-/** Lightweight inline Markdown renderer for task rows, plan items, review items, and inbox entries. */
-export function InlineText({
-  text,
-  baseRelPath,
-  onOpenFile,
-}: {
-  text: string
-  baseRelPath?: string
-  onOpenFile?: (relPath: string) => void
-}) {
-  const cleaned = stripLegacyHtmlTags(text)
-  const nodes: React.ReactNode[] = []
-  const tokenRe = /\[([^\]]+)\]\(([^)]+)\)|`([^`]+)`|\*\*([^*]+)\*\*/g
-  let lastIndex = 0
-  let match: RegExpExecArray | null
-  let key = 0
+export const InlineText = ({ text, baseRelPath, onOpenFile }: { text: string; baseRelPath?: string; onOpenFile?: (relPath: string) => void }) =>
+  <>{renderInline(text, baseRelPath, { compact: true, onOpenFile })}</>
 
-  while ((match = tokenRe.exec(cleaned)) !== null) {
-    if (match.index > lastIndex) nodes.push(cleaned.slice(lastIndex, match.index))
-    if (match[1] !== undefined && match[2] !== undefined) {
-      const href = match[2].trim().replace(/^<|>$/g, '')
-      if (/^https?:\/\//i.test(href)) {
-        nodes.push(
-          <a
-            key={`a-${key++}`}
-            href={href}
-            target="_blank"
-            rel="noreferrer"
-            className="lw-inline-link"
-            onClick={(e) => e.stopPropagation()}
-          >
-            {match[1]}
-          </a>,
-        )
-      } else {
-        const resolved = resolveVaultRelPath(baseRelPath, href)
-        if (onOpenFile && resolved && /\.(md|txt|json|yml|yaml)$/i.test(resolved)) {
-          nodes.push(
-            <button
-              key={`vl-${key++}`}
-              type="button"
-              className="lw-md-link"
-              title={resolved}
-              onClick={(e) => {
-                e.stopPropagation()
-                onOpenFile(resolved)
-              }}
-            >
-              {match[1]}
-            </button>,
-          )
-        } else {
-          nodes.push(
-            <code key={`ref-${key++}`} className="lw-inline-code">
-              {match[1]}
-            </code>,
-          )
-        }
-      }
-    } else if (match[3] !== undefined) {
-      nodes.push(
-        <code key={`code-${key++}`} className="lw-inline-code">
-          {match[3]}
-        </code>,
-      )
-    } else if (match[4] !== undefined) {
-      nodes.push(<strong key={`b-${key++}`}>{match[4]}</strong>)
-    }
-    lastIndex = tokenRe.lastIndex
+const isTableSep = (l: string) => l.includes('-') && /^\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?$/.test(l.trim())
+const splitRow = (l: string) => l.trim().replace(/^\||\|$/g, '').split('|').map((c) => c.trim())
+
+export function MarkdownView({ content, baseRelPath, hideFrontmatter, onOpenImage, onOpenFile }: MarkdownViewProps) {
+  const norm = content.replace(/\r\n/g, '\n')
+  let body = norm
+  const meta: Array<[string, string]> = []
+  const fm = norm.match(/^---\n([\s\S]*?)\n---\n?([\s\S]*)$/)
+  if (fm) {
+    for (const l of fm[1]!.split('\n')) { const i = l.indexOf(':'); if (i > 0 && l.slice(i + 1).trim()) meta.push([l.slice(0, i).trim(), l.slice(i + 1).trim()]) }
+    body = fm[2] ?? ''
   }
-  if (lastIndex < cleaned.length) nodes.push(cleaned.slice(lastIndex))
-  return <>{nodes}</>
-}
-
-function isTableSeparatorLine(line: string): boolean {
-  const t = line.trim()
-  if (!t.includes('-')) return false
-  return /^\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?$/.test(t)
-}
-
-function splitTableRow(line: string): string[] {
-  let t = line.trim()
-  if (t.startsWith('|')) t = t.slice(1)
-  if (t.endsWith('|')) t = t.slice(0, -1)
-  return t.split('|').map((cell) => cell.trim())
-}
-
-export function MarkdownView({
-  content,
-  baseRelPath,
-  hideFrontmatter,
-  onOpenImage,
-  onOpenFile,
-}: MarkdownViewProps) {
-  const normalized = content.replace(/\r\n/g, '\n')
-  let body = normalized
-  const metaPairs: Array<[string, string]> = []
-
-  const fmMatch = normalized.match(/^---\n([\s\S]*?)\n---\n?([\s\S]*)$/)
-  if (fmMatch) {
-    for (const line of fmMatch[1]!.split('\n')) {
-      const idx = line.indexOf(':')
-      if (idx > 0) {
-        const val = line.slice(idx + 1).trim()
-        if (val) metaPairs.push([line.slice(0, idx).trim(), val])
-      }
-    }
-    body = fmMatch[2] ?? ''
-  }
-
-  const lines = body.split('\n')
-  const blocks: React.ReactNode[] = []
-  let i = 0
-  let blockKey = 0
-
+  const inl = (s: string) => renderInline(s, baseRelPath, { onOpenImage, onOpenFile })
+  const lines = body.split('\n'), blocks: React.ReactNode[] = []
+  let i = 0, bk = 0
   while (i < lines.length) {
-    const trimmed = lines[i]!.trim()
-    if (!trimmed) {
-      i += 1
+    const t = lines[i]!.trim()
+    if (!t) { i += 1; continue }
+    if (t.startsWith('```')) {
+      const code: string[] = []; i += 1
+      while (i < lines.length && !lines[i]!.trim().startsWith('```')) { code.push(lines[i]!); i += 1 }
+      i += 1; blocks.push(<pre key={bk++}><code>{code.join('\n')}</code></pre>); continue
+    }
+    if (t.includes('|') && i + 1 < lines.length && isTableSep(lines[i + 1]!)) {
+      const hdrs = splitRow(t), rows: string[][] = []; i += 2
+      while (i < lines.length && lines[i]!.trim() && lines[i]!.includes('|')) { rows.push(splitRow(lines[i]!)); i += 1 }
+      blocks.push(<div key={bk++} className="lw-md-table-wrap"><table><thead><tr>{hdrs.map((h, ci) => <th key={ci}>{inl(h)}</th>)}</tr></thead><tbody>{rows.map((r, ri) => <tr key={ri}>{hdrs.map((_, ci) => <td key={ci}>{inl(r[ci] ?? '')}</td>)}</tr>)}</tbody></table></div>)
       continue
     }
-
-    if (trimmed.startsWith('```')) {
-      const codeLines: string[] = []
-      i += 1
-      while (i < lines.length && !lines[i]!.trim().startsWith('```')) {
-        codeLines.push(lines[i]!)
-        i += 1
-      }
-      i += 1
-      blocks.push(
-        <pre key={`pre-${blockKey++}`}>
-          <code>{codeLines.join('\n')}</code>
-        </pre>,
-      )
+    const hm = t.match(/^(#{1,4})\s+(.+)$/)
+    if (hm) {
+      const lvl = hm[1]!.length, c = inl(hm[2]!)
+      blocks.push(lvl === 1 ? <h1 key={bk++}>{c}</h1> : lvl === 2 ? <h2 key={bk++}>{c}</h2> : <h3 key={bk++}>{c}</h3>)
+      i += 1; continue
+    }
+    if (/^---+$/.test(t)) { blocks.push(<div key={bk++} className="lw-divider" style={{ margin: '12px 0' }} />); i += 1; continue }
+    if (t.startsWith('>')) {
+      const q: string[] = []
+      while (i < lines.length && lines[i]!.trim().startsWith('>')) { q.push(lines[i]!.trim().replace(/^>\s?/, '').replace(/^\[![a-zA-Z0-9_-]+\][+-]?\s*/, '')); i += 1 }
+      blocks.push(<blockquote key={bk++}>{q.map((ql, idx) => <div key={idx} style={idx === 0 && ql.trim() ? { fontWeight: 500, color: 'var(--lw-text)' } : undefined}>{inl(ql)}</div>)}</blockquote>)
       continue
     }
-
-    // GFM Table
-    if (
-      trimmed.includes('|') &&
-      i + 1 < lines.length &&
-      isTableSeparatorLine(lines[i + 1]!)
-    ) {
-      const headers = splitTableRow(trimmed)
-      i += 2
-      const rows: string[][] = []
-      while (i < lines.length && lines[i]!.trim() !== '' && lines[i]!.includes('|')) {
-        rows.push(splitTableRow(lines[i]!))
-        i += 1
-      }
-      blocks.push(
-        <div key={`tbl-${blockKey++}`} className="lw-md-table-wrap">
-          <table>
-            <thead>
-              <tr>
-                {headers.map((h, ci) => (
-                  <th key={ci}>{renderInline(h, baseRelPath, onOpenImage, onOpenFile)}</th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((row, ri) => (
-                <tr key={ri}>
-                  {headers.map((_, ci) => (
-                    <td key={ci}>
-                      {renderInline(row[ci] ?? '', baseRelPath, onOpenImage, onOpenFile)}
-                    </td>
-                  ))}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>,
-      )
-      continue
-    }
-
-    const hMatch = trimmed.match(/^(#{1,4})\s+(.+)$/)
-    if (hMatch) {
-      const level = hMatch[1]!.length
-      const contentNodes = renderInline(hMatch[2]!, baseRelPath, onOpenImage, onOpenFile)
-      if (level === 1) blocks.push(<h1 key={`h-${blockKey++}`}>{contentNodes}</h1>)
-      else if (level === 2) blocks.push(<h2 key={`h-${blockKey++}`}>{contentNodes}</h2>)
-      else blocks.push(<h3 key={`h-${blockKey++}`}>{contentNodes}</h3>)
-      i += 1
-      continue
-    }
-
-    if (/^---+$/.test(trimmed)) {
-      blocks.push(<div key={`hr-${blockKey++}`} className="lw-divider" style={{ margin: '12px 0' }} />)
-      i += 1
-      continue
-    }
-
-    if (trimmed.startsWith('>')) {
-      const qLines: string[] = []
-      while (i < lines.length && lines[i]!.trim().startsWith('>')) {
-        let ql = lines[i]!.trim().replace(/^>\s?/, '')
-        ql = ql.replace(/^\[![a-zA-Z0-9_-]+\][+-]?\s*/, '')
-        qLines.push(ql)
-        i += 1
-      }
-      blocks.push(
-        <blockquote key={`q-${blockKey++}`}>
-          {qLines.map((ql, idx) =>
-            idx === 0 && ql.trim() ? (
-              <div key={idx} style={{ fontWeight: 500, color: 'var(--lw-text)' }}>
-                {renderInline(ql, baseRelPath, onOpenImage, onOpenFile)}
-              </div>
-            ) : (
-              <div key={idx}>{renderInline(ql, baseRelPath, onOpenImage, onOpenFile)}</div>
-            ),
-          )}
-        </blockquote>,
-      )
-      continue
-    }
-
-    if (/^[-*]\s+/.test(trimmed)) {
+    if (/^[-*]\s+/.test(t)) {
       const items: React.ReactNode[] = []
       while (i < lines.length && /^[-*]\s+/.test(lines[i]!.trim())) {
-        const raw = lines[i]!.trim().replace(/^[-*]\s+/, '')
-        const chk = raw.match(/^\[([ xX])\]\s*(.*)$/)
-        if (chk) {
-          const checked = chk[1]!.toLowerCase() === 'x'
-          items.push(
-            <li key={i} style={{ listStyle: 'none', marginLeft: -16 }}>
-              <span className="lw-muted" style={{ marginRight: 6 }}>
-                {checked ? '✓' : '○'}
-              </span>
-              <span className={checked ? 'lw-item-done' : undefined}>
-                {renderInline(chk[2]!, baseRelPath, onOpenImage, onOpenFile)}
-              </span>
-            </li>,
-          )
-        } else {
-          items.push(<li key={i}>{renderInline(raw, baseRelPath, onOpenImage, onOpenFile)}</li>)
-        }
+        const raw = lines[i]!.trim().replace(/^[-*]\s+/, ''), chk = raw.match(/^\[([ xX])\]\s*(.*)$/)
+        items.push(chk
+          ? <li key={i} style={{ listStyle: 'none', marginLeft: -16 }}><span className="lw-muted" style={{ marginRight: 6 }}>{chk[1]!.toLowerCase() === 'x' ? '✓' : '○'}</span><span className={chk[1]!.toLowerCase() === 'x' ? 'lw-item-done' : undefined}>{inl(chk[2]!)}</span></li>
+          : <li key={i}>{inl(raw)}</li>)
         i += 1
       }
-      blocks.push(<ul key={`ul-${blockKey++}`}>{items}</ul>)
-      continue
+      blocks.push(<ul key={bk++}>{items}</ul>); continue
     }
-
-    if (/^\d+\.\s+/.test(trimmed)) {
+    if (/^\d+\.\s+/.test(t)) {
       const items: React.ReactNode[] = []
-      while (i < lines.length && /^\d+\.\s+/.test(lines[i]!.trim())) {
-        const raw = lines[i]!.trim().replace(/^\d+\.\s+/, '')
-        items.push(<li key={i}>{renderInline(raw, baseRelPath, onOpenImage, onOpenFile)}</li>)
-        i += 1
-      }
-      blocks.push(<ol key={`ol-${blockKey++}`}>{items}</ol>)
-      continue
+      while (i < lines.length && /^\d+\.\s+/.test(lines[i]!.trim())) { items.push(<li key={i}>{inl(lines[i]!.trim().replace(/^\d+\.\s+/, ''))}</li>); i += 1 }
+      blocks.push(<ol key={bk++}>{items}</ol>); continue
     }
-
-    const paraLines: string[] = []
-    while (
-      i < lines.length &&
-      lines[i]!.trim() !== '' &&
-      !/^(#{1,4}\s|[-*]\s|\d+\.\s|>|```|---+$)/.test(lines[i]!.trim()) &&
-      !(lines[i]!.includes('|') && i + 1 < lines.length && isTableSeparatorLine(lines[i + 1]!))
-    ) {
-      paraLines.push(lines[i]!)
-      i += 1
+    const para: string[] = []
+    while (i < lines.length && lines[i]!.trim() && !/^(#{1,4}\s|[-*]\s|\d+\.\s|>|```|---+$)/.test(lines[i]!.trim()) && !(lines[i]!.includes('|') && i + 1 < lines.length && isTableSep(lines[i + 1]!))) {
+      para.push(lines[i]!); i += 1
     }
-    blocks.push(
-      <p key={`p-${blockKey++}`}>
-        {paraLines.map((pl, idx) => (
-          <React.Fragment key={idx}>
-            {idx > 0 && <br />}
-            {renderInline(pl, baseRelPath, onOpenImage, onOpenFile)}
-          </React.Fragment>
-        ))}
-      </p>,
-    )
+    blocks.push(<p key={bk++}>{para.map((pl, idx) => <React.Fragment key={idx}>{idx > 0 && <br />}{inl(pl)}</React.Fragment>)}</p>)
   }
-
   return (
     <div className="lw-md">
-      {!hideFrontmatter && metaPairs.length > 0 && (
-        <div className="lw-row" style={{ marginBottom: 14, gap: 6 }}>
-          {metaPairs.map(([k, v]) => (
-            <span key={k} className="lw-tag">
-              {k}: {v}
-            </span>
-          ))}
-        </div>
-      )}
+      {!hideFrontmatter && meta.length > 0 && <div className="lw-row" style={{ marginBottom: 14, gap: 6 }}>{meta.map(([k, v]) => <span key={k} className="lw-tag">{k}: {v}</span>)}</div>}
       {blocks}
     </div>
   )

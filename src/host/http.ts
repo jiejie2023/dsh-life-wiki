@@ -3,18 +3,17 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { clearSampleData, initializeVault, inspectDirectory } from '../core/scaffold.ts'
-import { createLifeWikiEngine, sanitizeSegment, type LifeWikiEngine } from '../core/vault.ts'
-import type {
-  DirectoryBrowseResult,
-  ProjectStatus,
-  ReviewStatus,
-  TaskFileStatus,
-  TaskPriority,
-} from '../shared/types.ts'
+import { createLifeWikiEngine, sanitizeSegment, type LifeWikiEngine, type LineGuard } from '../core/vault.ts'
+import { normalizePriority } from '../shared/taskFormat.ts'
+import type { DirectoryBrowseResult, ProjectStatus, ReviewStatus, TaskFileStatus } from '../shared/types.ts'
 import type { SettingsStore } from './settings.ts'
 
 const CLIENT_MARKER_HEADER = 'x-life-wiki'
 const MAX_BODY_BYTES = 2 * 1024 * 1024
+const ROW_ROUTES = new Set([
+  '/tasks/toggle', '/tasks/minutes', '/tasks/priority', '/tasks/text', '/tasks/delete',
+  '/project/plan/toggle', '/inbox/toggle', '/inbox/delete', '/inbox/to-idea', '/inbox/to-task',
+])
 
 export interface HttpHandlerDeps {
   settings: SettingsStore
@@ -33,46 +32,33 @@ function sendJson(res: ServerResponse, statusCode: number, payload: unknown): vo
   res.end(body)
 }
 
+function normalizeRootKey(p: string): string {
+  const r = resolve(p)
+  return process.platform === 'win32' ? r.toLowerCase() : r
+}
+
 function isLoopbackHost(hostname: string): boolean {
   if (hostname === 'localhost' || hostname === '[::1]' || hostname === '::1') return true
   const parts = hostname.split('.')
-  return (
-    parts.length === 4 &&
-    parts[0] === '127' &&
-    parts.every((p) => /^\d{1,3}$/.test(p) && Number(p) <= 255)
-  )
+  return parts.length === 4 && parts[0] === '127' && parts.every((p) => /^\d{1,3}$/.test(p) && Number(p) <= 255)
 }
 
 function validateOrigin(req: IncomingMessage, trustedHosts: string[]): string | null {
   const host = typeof req.headers.host === 'string' ? req.headers.host : ''
   if (!host) return 'missing host header'
   let hostUrl: URL
-  try {
-    hostUrl = new URL(`http://${host}`)
-  } catch {
-    return 'invalid host header'
-  }
+  try { hostUrl = new URL(`http://${host}`) } catch { return 'invalid host header' }
   const trusted =
     isLoopbackHost(hostUrl.hostname) ||
-    trustedHosts.some((entry) => {
-      try {
-        return new URL(`http://${entry}`).hostname === hostUrl.hostname
-      } catch {
-        return false
-      }
-    })
+    trustedHosts.some((entry) => { try { return new URL(`http://${entry}`).hostname === hostUrl.hostname } catch { return false } })
   if (!trusted) return 'forbidden host'
   if (req.headers['sec-fetch-site'] === 'cross-site') return 'cross-site request forbidden'
   const origin = req.headers.origin
   if (typeof origin === 'string') {
     try {
-      const originUrl = new URL(origin)
-      if (originUrl.protocol !== 'dsh-app:' && originUrl.host !== hostUrl.host) {
-        return 'origin mismatch'
-      }
-    } catch {
-      return 'invalid origin'
-    }
+      const u = new URL(origin)
+      if (u.protocol !== 'dsh-app:' && u.host !== hostUrl.host) return 'origin mismatch'
+    } catch { return 'invalid origin' }
   }
   return null
 }
@@ -83,11 +69,7 @@ function readJsonBody(req: IncomingMessage, maxBytes: number): Promise<Record<st
     const chunks: Buffer[] = []
     req.on('data', (chunk: Buffer) => {
       size += chunk.length
-      if (size > maxBytes) {
-        reject(new Error('Request body too large'))
-        req.destroy()
-        return
-      }
+      if (size > maxBytes) { reject(new Error('Request body too large')); req.destroy(); return }
       chunks.push(chunk)
     })
     req.on('end', () => {
@@ -95,8 +77,7 @@ function readJsonBody(req: IncomingMessage, maxBytes: number): Promise<Record<st
         const text = Buffer.concat(chunks).toString('utf8')
         const parsed = text ? (JSON.parse(text) as unknown) : {}
         if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-          reject(new Error('JSON body must be an object'))
-          return
+          reject(new Error('JSON body must be an object')); return
         }
         resolvePromise(parsed as Record<string, unknown>)
       } catch (err) {
@@ -112,15 +93,20 @@ async function browseDirectories(rawPath?: string): Promise<DirectoryBrowseResul
   const st = await stat(target).catch(() => null)
   const currentPath = st?.isDirectory() ? target : homedir()
   const parent = dirname(currentPath)
-  const parentPath = parent !== currentPath ? parent : null
   const dirents = await readdir(currentPath, { withFileTypes: true }).catch(() => [])
-  const entries = dirents
-    .filter((d) => d.isDirectory() && !d.name.startsWith('.') && d.name !== 'node_modules')
-    .sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
-    .slice(0, 120)
-    .map((d) => ({ name: d.name, path: join(currentPath, d.name) }))
-  return { currentPath, parentPath, entries }
+  return {
+    currentPath,
+    parentPath: parent !== currentPath ? parent : null,
+    entries: dirents
+      .filter((d) => d.isDirectory() && !d.name.startsWith('.') && d.name !== 'node_modules')
+      .sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
+      .slice(0, 120)
+      .map((d) => ({ name: d.name, path: join(currentPath, d.name) })),
+  }
 }
+
+const optStr = (v: unknown) => (typeof v === 'string' ? v : undefined)
+const str = (v: unknown) => String(v ?? '')
 
 export function createHttpHandler(
   deps: HttpHandlerDeps,
@@ -132,467 +118,184 @@ export function createHttpHandler(
     return next
   }
 
-  const requireEngine = (lineGuard?: { index: number; rawLine: string; relPath: string }): LifeWikiEngine => {
+  // Persistent engine pool per normalized vault root so stat/file/git caches survive across HTTP requests!
+  const enginePool = new Map<string, LifeWikiEngine>()
+  const requireEngine = (lineGuard?: LineGuard): LifeWikiEngine => {
     const dir = deps.settings.get().dataDir
-    if (!dir) {
-      const err = new Error('尚未选择本地知识库目录') as Error & { statusCode?: number }
-      err.statusCode = 409
-      throw err
+    if (!dir) throw Object.assign(new Error('尚未选择本地知识库目录'), { statusCode: 409 })
+    const key = normalizeRootKey(dir)
+    let eng = enginePool.get(key)
+    if (!eng) {
+      eng = createLifeWikiEngine(dir, { now: deps.now })
+      enginePool.set(key, eng)
     }
-    return createLifeWikiEngine(dir, { now: deps.now, lineGuard })
+    return lineGuard ? eng.withLineGuard(lineGuard) : eng
   }
 
   return async (req, res) => {
     try {
-      const trustedHosts = deps.getTrustedHosts?.() ?? []
-      const originErr = validateOrigin(req, trustedHosts)
-      if (originErr) {
-        sendJson(res, 403, { ok: false, error: originErr })
-        return
-      }
+      const originErr = validateOrigin(req, deps.getTrustedHosts?.() ?? [])
+      if (originErr) { sendJson(res, 403, { ok: false, error: originErr }); return }
 
       const url = new URL(req.url ?? '/', 'http://localhost')
       const path = url.pathname.replace(/\/+$/, '')
+      const sub = path.startsWith('/api/life-wiki') ? path.slice('/api/life-wiki'.length) : ''
 
       const encodedRoot = req.headers['x-life-wiki-vault']
-      const expectedRoot = typeof encodedRoot === 'string' ? decodeURIComponent(encodedRoot) : url.searchParams.get('vault')
+      let expectedRoot: string | null = url.searchParams.get('vault')
+      if (typeof encodedRoot === 'string') {
+        try { expectedRoot = decodeURIComponent(encodedRoot) } catch { sendJson(res, 400, { ok: false, error: 'Invalid vault header' }); return }
+      }
       const assertVault = () => {
-        if (!expectedRoot || expectedRoot !== deps.settings.get().dataDir) {
+        const activeDir = deps.settings.get().dataDir
+        if (!expectedRoot || !activeDir || normalizeRootKey(expectedRoot) !== normalizeRootKey(activeDir)) {
           throw Object.assign(new Error('知识库已切换，请重新打开目标库再保存'), { statusCode: 409 })
         }
       }
+
       if (req.method === 'GET') {
-        if (expectedRoot && !path.endsWith('/settings') && !path.includes('/fs/')) assertVault()
-        if (path === '/api/life-wiki/settings') {
-          sendJson(res, 200, { ok: true, data: deps.settings.get() })
-          return
-        }
-        if (path === '/api/life-wiki/fs/inspect') {
+        if (expectedRoot && sub !== '/settings' && !sub.startsWith('/fs/')) assertVault()
+        if (sub === '/settings') return sendJson(res, 200, { ok: true, data: deps.settings.get() })
+        if (sub === '/fs/inspect') {
           const target = url.searchParams.get('path') ?? ''
-          if (!target.trim()) {
-            sendJson(res, 400, { ok: false, error: '路径不能为空' })
-            return
-          }
-          sendJson(res, 200, { ok: true, data: await inspectDirectory(target) })
-          return
+          if (!target.trim()) return sendJson(res, 400, { ok: false, error: '路径不能为空' })
+          return sendJson(res, 200, { ok: true, data: await inspectDirectory(target) })
         }
-        if (path === '/api/life-wiki/fs/browse') {
-          const target = url.searchParams.get('path') ?? undefined
-          sendJson(res, 200, { ok: true, data: await browseDirectories(target) })
-          return
+        if (sub === '/fs/browse') {
+          return sendJson(res, 200, { ok: true, data: await browseDirectories(url.searchParams.get('path') ?? undefined) })
         }
-        if (path === '/api/life-wiki/snapshot') {
-          const date = url.searchParams.get('date') || undefined
-          const week = url.searchParams.get('week') || undefined
-          const data = await requireEngine().getSnapshot(date, week, url.searchParams.get('knowledge') !== 'omit')
-          sendJson(res, 200, { ok: true, data })
-          return
+        if (sub === '/snapshot') {
+          const data = await requireEngine().getSnapshot(
+            url.searchParams.get('date') || undefined,
+            url.searchParams.get('week') || undefined,
+            url.searchParams.get('knowledge') !== 'omit',
+          )
+          return sendJson(res, 200, { ok: true, data })
         }
-        if (path === '/api/life-wiki/file/read') {
-          const relPath = url.searchParams.get('path') ?? ''
-          sendJson(res, 200, { ok: true, data: await requireEngine().readFile(relPath) })
-          return
+        if (sub === '/file/read') {
+          return sendJson(res, 200, { ok: true, data: await requireEngine().readFile(url.searchParams.get('path') ?? '') })
         }
-        if (path === '/api/life-wiki/file/raw') {
-          const relPath = url.searchParams.get('path') ?? ''
-          const { buffer, mime } = await requireEngine().readBinaryFile(relPath)
-          res.writeHead(200, {
-            'content-type': mime,
-            'content-length': buffer.byteLength,
-            'cache-control': 'private, max-age=60',
-          })
+        if (sub === '/file/raw') {
+          const { buffer, mime } = await requireEngine().readBinaryFile(url.searchParams.get('path') ?? '')
+          res.writeHead(200, { 'content-type': mime, 'content-length': buffer.byteLength, 'cache-control': 'private, max-age=60' })
           res.end(buffer)
           return
         }
-        sendJson(res, 404, { ok: false, error: `Unknown GET route: ${path}` })
-        return
+        return sendJson(res, 404, { ok: false, error: `Unknown GET route: ${path}` })
       }
 
-      if (req.method !== 'POST') {
-        sendJson(res, 405, { ok: false, error: `Method not allowed: ${req.method}` })
-        return
+      if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: `Method not allowed: ${req.method}` })
+      if (req.headers[CLIENT_MARKER_HEADER] !== '1') return sendJson(res, 403, { ok: false, error: 'Missing required x-life-wiki header' })
+      if (String(req.headers['content-type'] ?? '').split(';', 1)[0]!.trim().toLowerCase() !== 'application/json') {
+        return sendJson(res, 415, { ok: false, error: 'content-type must be application/json' })
       }
 
-      if (req.headers[CLIENT_MARKER_HEADER] !== '1') {
-        sendJson(res, 403, { ok: false, error: 'Missing required x-life-wiki header' })
-        return
-      }
-      const contentType = String(req.headers['content-type'] ?? '')
-        .split(';', 1)[0]!
-        .trim()
-        .toLowerCase()
-      if (contentType !== 'application/json') {
-        sendJson(res, 415, { ok: false, error: 'content-type must be application/json' })
-        return
-      }
+      const body = await readJsonBody(req, sub === '/file/write' ? MAX_BODY_BYTES * 2 : MAX_BODY_BYTES)
 
-      const body = await readJsonBody(req, path.endsWith('/file/write') ? MAX_BODY_BYTES * 2 : MAX_BODY_BYTES)
-
-      const data = await enqueueMutation(async () => {
-        // Vault-level setup routes (allowed before dataDir is set)
-        if (path === '/api/life-wiki/vault/init') {
-          const parentDir = typeof body.parentDir === 'string' ? body.parentDir.trim() : ''
-          const vaultNameRaw = typeof body.vaultName === 'string' ? body.vaultName.trim() : ''
-          let dir = typeof body.dir === 'string' ? body.dir.trim() : ''
-          if (!dir && parentDir && vaultNameRaw) {
-            const safeName = vaultNameRaw.replace(/[<>:"/\\|?*\x00-\x1F]/g, '').trim()
-            if (!safeName || safeName === '.' || safeName === '..') {
-              throw new Error('知识库名称包含非法字符')
-            }
-            dir = join(resolve(parentDir), safeName)
-          }
+      const data = await enqueueMutation(async (): Promise<unknown> => {
+        if (sub === '/vault/init') {
+          const parentDir = optStr(body.parentDir)?.trim() ?? ''
+          const vaultNameRaw = optStr(body.vaultName)?.trim() ?? ''
+          let dir = optStr(body.dir)?.trim() ?? ''
+          if (!dir && parentDir && vaultNameRaw) dir = join(resolve(parentDir), sanitizeSegment(vaultNameRaw))
           if (!dir) throw new Error('请先输入知识库名称并选择存放位置')
-          const withSample = body.withSample !== false
-          const initGit = body.initGit === true
-          const resInit = await initializeVault(dir, {
-            withSample,
-            initGit,
-            now: deps.now?.(),
-          })
-          const nextSettings = await deps.settings.setDataDir(resInit.rootDir)
-          return { ...resInit, settings: nextSettings }
+          const resInit = await initializeVault(dir, { withSample: body.withSample !== false, initGit: body.initGit === true, now: deps.now?.() })
+          return { ...resInit, settings: await deps.settings.setDataDir(resInit.rootDir) }
         }
-        if (path === '/api/life-wiki/vault/open') {
-          const dir = String(body.dir ?? '').trim()
+        if (sub === '/vault/open') {
+          const dir = str(body.dir).trim()
           if (!dir) throw new Error('请先选择文件夹')
-          const nextSettings = await deps.settings.setDataDir(dir)
-          return { settings: nextSettings }
+          return { settings: await deps.settings.setDataDir(dir) }
         }
-        if (path === '/api/life-wiki/vault/disconnect') {
-          const nextSettings = await deps.settings.setDataDir(null)
-          return { settings: nextSettings }
-        }
+        if (sub === '/vault/disconnect') return { settings: await deps.settings.setDataDir(null) }
 
         assertVault()
-        let lineGuard: { index: number; rawLine: string; relPath: string } | undefined
-        const rowRoutes = ['/tasks/toggle', '/tasks/minutes', '/tasks/priority', '/tasks/text', '/tasks/delete',
-          '/project/plan/toggle', '/inbox/toggle', '/inbox/delete', '/inbox/to-idea', '/inbox/to-task']
-        if (rowRoutes.includes(path.slice('/api/life-wiki'.length))) {
+        let lineGuard: LineGuard | undefined
+        if (ROW_ROUTES.has(sub)) {
           if (!Number.isSafeInteger(body.lineIndex) || Number(body.lineIndex) < 0) throw new Error('条目位置无效，请刷新')
           if (typeof body.expectedLine !== 'string') throw new Error('请刷新后重新选择条目')
-          const safeProject = path.includes('/plan/')
-            ? sanitizeSegment(String(body.projectName ?? ''))
-            : ''
-          const relPath = path.includes('/inbox/')
+          const relPath = sub.startsWith('/inbox/')
             ? 'inbox.md'
-            : path.includes('/plan/')
-              ? `projects/${safeProject}/${safeProject}.md`
-              : String(body.relPath)
+            : sub.includes('/plan/')
+              ? (() => { const s = sanitizeSegment(str(body.projectName)); return `projects/${s}/${s}.md` })()
+              : str(body.relPath)
           lineGuard = { index: Number(body.lineIndex), rawLine: body.expectedLine, relPath }
         }
-        const engine = requireEngine(lineGuard)
-        switch (path) {
-          case '/api/life-wiki/vault/clear-sample':
-            return clearSampleData(engine.rootDir)
 
-          case '/api/life-wiki/file/write':
+        const eng = requireEngine(lineGuard)
+        switch (sub) {
+          case '/vault/clear-sample': return clearSampleData(eng.rootDir)
+          case '/file/write':
             if (typeof body.expectedContent !== 'string') throw new Error('请重新打开原文再保存')
-            await engine.writeFile(String(body.path ?? ''), String(body.content ?? ''), body.expectedContent)
+            await eng.writeFile(str(body.path), str(body.content), body.expectedContent)
             return { saved: true }
-
-          case '/api/life-wiki/tasks/create':
+          case '/tasks/create': return { relPath: await eng.createTaskFile(str(body.projectName), optStr(body.date)) }
+          case '/tasks/toggle': await eng.toggleTask(str(body.relPath), Number(body.lineIndex), typeof body.minutes === 'number' ? body.minutes : undefined); return { updated: true }
+          case '/tasks/minutes': await eng.setTaskMinutes(str(body.relPath), Number(body.lineIndex), typeof body.minutes === 'number' ? body.minutes : null); return { updated: true }
+          case '/tasks/priority': await eng.setTaskPriority(str(body.relPath), Number(body.lineIndex), normalizePriority(body.priority)); return { updated: true }
+          case '/tasks/text': await eng.updateTaskText(str(body.relPath), Number(body.lineIndex), str(body.text)); return { updated: true }
+          case '/tasks/delete': await eng.deleteTask(str(body.relPath), Number(body.lineIndex)); return { updated: true }
+          case '/tasks/recurring': await eng.setRecurringTask(str(body.projectName), str(body.text), normalizePriority(body.priority), body.enabled !== false); return { updated: true }
+          case '/tasks/materialize-recurring':
             return {
-              relPath: await engine.createTaskFile(
-                String(body.projectName ?? ''),
-                typeof body.date === 'string' ? body.date : undefined,
-              ),
-            }
-
-          case '/api/life-wiki/tasks/toggle':
-            await engine.toggleTask(
-              String(body.relPath ?? ''),
-              Number(body.lineIndex),
-              typeof body.minutes === 'number' ? body.minutes : undefined,
-            )
-            return { updated: true }
-
-          case '/api/life-wiki/tasks/minutes':
-            await engine.setTaskMinutes(
-              String(body.relPath ?? ''),
-              Number(body.lineIndex),
-              typeof body.minutes === 'number' ? body.minutes : null,
-            )
-            return { updated: true }
-
-          case '/api/life-wiki/tasks/priority': {
-            const p = String(body.priority ?? 'medium')
-            const validP: TaskPriority = p === 'high' || p === 'low' ? p : 'medium'
-            await engine.setTaskPriority(
-              String(body.relPath ?? ''),
-              Number(body.lineIndex),
-              validP,
-            )
-            return { updated: true }
-          }
-
-          case '/api/life-wiki/tasks/text':
-            await engine.updateTaskText(
-              String(body.relPath ?? ''),
-              Number(body.lineIndex),
-              String(body.text ?? ''),
-            )
-            return { updated: true }
-
-          case '/api/life-wiki/tasks/delete':
-            await engine.deleteTask(String(body.relPath ?? ''), Number(body.lineIndex))
-            return { updated: true }
-
-          case '/api/life-wiki/tasks/recurring': {
-            const p = String(body.priority ?? 'medium')
-            const validP: TaskPriority = p === 'high' || p === 'low' ? p : 'medium'
-            await engine.setRecurringTask(
-              String(body.projectName ?? ''),
-              String(body.text ?? ''),
-              validP,
-              body.enabled !== false,
-            )
-            return { updated: true }
-          }
-
-          case '/api/life-wiki/tasks/materialize-recurring': {
-            const p = String(body.priority ?? 'medium')
-            const validP: TaskPriority = p === 'high' || p === 'low' ? p : 'medium'
-            return {
-              relPath: await engine.materializeRecurringTask(
-                String(body.projectName ?? ''),
-                String(body.text ?? ''),
-                validP,
-                typeof body.date === 'string' ? body.date : undefined,
-                {
-                  originalText: typeof body.originalText === 'string' ? body.originalText : undefined,
-                  checked: typeof body.checked === 'boolean' ? body.checked : undefined,
-                  minutes:
-                    typeof body.minutes === 'number' || body.minutes === null
-                      ? (body.minutes as number | null)
-                      : undefined,
-                },
-              ),
-            }
-          }
-
-          case '/api/life-wiki/tasks/carry-over': {
-            const rawItems = Array.isArray(body.items) ? body.items : []
-            const items = rawItems.map((it) => {
-              const obj = (it && typeof it === 'object' ? it : {}) as Record<string, unknown>
-              const p = String(obj.priority ?? 'medium')
-              const validP: TaskPriority = p === 'high' || p === 'low' ? p : 'medium'
-              return {
-                text: String(obj.text ?? ''),
-                priority: validP,
-                fromLabel: String(obj.fromLabel ?? ''),
-                sourceDate: String(obj.sourceDate ?? ''),
-                sourceLineIndex: Number(obj.sourceLineIndex),
-              }
-            })
-            return {
-              relPath: await engine.carryOverTasks(
-                String(body.projectName ?? ''),
-                String(body.date ?? ''),
-                items,
-              ),
-            }
-          }
-
-          case '/api/life-wiki/tasks/add': {
-            const p = String(body.priority ?? 'medium')
-            const validP: TaskPriority = p === 'high' || p === 'low' ? p : 'medium'
-            return {
-              relPath: await engine.addTask(
-                String(body.projectName ?? ''),
-                String(body.text ?? ''),
-                typeof body.date === 'string' ? body.date : undefined,
-                validP,
-              ),
-            }
-          }
-
-          case '/api/life-wiki/tasks/status':
-            await engine.updateTaskFileStatus(
-              String(body.relPath ?? ''),
-              String(body.status ?? '') as TaskFileStatus,
-            )
-            return { updated: true }
-
-          case '/api/life-wiki/tasks/append':
-            await engine.appendTaskEntry(
-              String(body.relPath ?? ''),
-              body.section === 'reflection' ? 'reflection' : 'log',
-              String(body.text ?? ''),
-            )
-            return { updated: true }
-
-          case '/api/life-wiki/ideas/create':
-            return {
-              relPath: await engine.createIdea(
-                String(body.title ?? ''),
-                String(body.ideaText ?? ''),
-              ),
-            }
-
-          case '/api/life-wiki/ideas/promote':
-            return {
-              relPath: await engine.promoteIdeaToProject(String(body.ideaName ?? ''), {
-                area: String(body.area ?? ''),
-                created: typeof body.created === 'string' ? body.created : undefined,
-                deadline: typeof body.deadline === 'string' ? body.deadline : undefined,
-                timeframe: typeof body.timeframe === 'string' ? body.timeframe : undefined,
-                goal: typeof body.goal === 'string' ? body.goal : undefined,
+              relPath: await eng.materializeRecurringTask(str(body.projectName), str(body.text), normalizePriority(body.priority), optStr(body.date), {
+                originalText: optStr(body.originalText),
+                checked: typeof body.checked === 'boolean' ? body.checked : undefined,
+                minutes: typeof body.minutes === 'number' || body.minutes === null ? (body.minutes as number | null) : undefined,
               }),
             }
-
-          case '/api/life-wiki/ideas/cancel':
-            return {
-              relPath: await engine.cancelIdea(
-                String(body.ideaName ?? ''),
-                typeof body.reason === 'string' ? body.reason : undefined,
-              ),
-            }
-
-          case '/api/life-wiki/project/create':
-            return {
-              relPath: await engine.createProject({
-                name: String(body.name ?? ''),
-                area: String(body.area ?? ''),
-                created: typeof body.created === 'string' ? body.created : undefined,
-                deadline: typeof body.deadline === 'string' ? body.deadline : undefined,
-                timeframe: typeof body.timeframe === 'string' ? body.timeframe : undefined,
-                idea: typeof body.idea === 'string' ? body.idea : undefined,
-                goal: typeof body.goal === 'string' ? body.goal : undefined,
-              }),
-            }
-
-          case '/api/life-wiki/project/archive':
-            return {
-              relPath: await engine.archiveProject(
-                String(body.projectName ?? ''),
-                body.finalStatus === 'cancel' ? 'cancel' : 'done',
-              ),
-            }
-
-          case '/api/life-wiki/project/restore':
-            return {
-              relPath: await engine.restoreProject(String(body.projectName ?? '')),
-            }
-
-          case '/api/life-wiki/project/rename':
-            return engine.renameProject(
-              String(body.projectName ?? ''),
-              String(body.newName ?? ''),
-            )
-
-          case '/api/life-wiki/project/meta':
-            await engine.updateProjectMeta(String(body.projectName ?? ''), {
-              status:
-                typeof body.status === 'string' ? (body.status as ProjectStatus) : undefined,
-              area: typeof body.area === 'string' ? body.area : undefined,
-              created: typeof body.created === 'string' ? body.created : undefined,
-              deadline: typeof body.deadline === 'string' ? body.deadline : undefined,
-              timeframe: typeof body.timeframe === 'string' ? body.timeframe : undefined,
-              goal: typeof body.goal === 'string' ? body.goal : undefined,
+          case '/tasks/carry-over': {
+            const items = (Array.isArray(body.items) ? body.items : []).map((it) => {
+              const o = (it && typeof it === 'object' ? it : {}) as Record<string, unknown>
+              return { text: str(o.text), priority: normalizePriority(o.priority), fromLabel: str(o.fromLabel), sourceDate: str(o.sourceDate), sourceLineIndex: Number(o.sourceLineIndex) }
             })
-            return { updated: true }
-
-          case '/api/life-wiki/project/plan/toggle':
-            await engine.togglePlanItem(String(body.projectName ?? ''), Number(body.lineIndex))
-            return { updated: true }
-
-          case '/api/life-wiki/project/plan/add':
-            await engine.addPlanItem(String(body.projectName ?? ''), String(body.text ?? ''))
-            return { updated: true }
-
-          case '/api/life-wiki/inbox/add':
-            await engine.addInboxItem(
-              String(body.text ?? ''),
-              typeof body.date === 'string' ? body.date : undefined,
-            )
-            return { updated: true }
-
-          case '/api/life-wiki/inbox/toggle':
-            await engine.toggleInboxItem(Number(body.lineIndex))
-            return { updated: true }
-
-          case '/api/life-wiki/inbox/delete':
-            await engine.deleteInboxItem(Number(body.lineIndex))
-            return { updated: true }
-
-          case '/api/life-wiki/inbox/to-idea':
-            return {
-              relPath: await engine.inboxToIdea(
-                Number(body.lineIndex),
-                typeof body.title === 'string' ? body.title : undefined,
-              ),
-            }
-
-          case '/api/life-wiki/inbox/to-task':
-            return {
-              relPath: await engine.inboxToTask(
-                Number(body.lineIndex),
-                String(body.projectName ?? ''),
-                typeof body.date === 'string' ? body.date : undefined,
-              ),
-            }
-
-          case '/api/life-wiki/reviews/generate':
-            return {
-              relPath: await engine.generateWeeklyReviewDraft(
-                String(body.projectName ?? ''),
-                typeof body.week === 'string' ? body.week : undefined,
-              ),
-            }
-
-          case '/api/life-wiki/reviews/update':
-            await engine.updateReview(String(body.relPath ?? ''), {
-              status:
-                typeof body.status === 'string' ? (body.status as ReviewStatus) : undefined,
-              nextWeek: Array.isArray(body.nextWeek)
-                ? body.nextWeek.map((x) => String(x))
-                : undefined,
-            })
-            return { updated: true }
-
-          case '/api/life-wiki/diary/append':
-            return {
-              relPath: await engine.appendDiary(
-                String(body.text ?? ''),
-                typeof body.date === 'string' ? body.date : undefined,
-                typeof body.time === 'string' ? body.time : undefined,
-              ),
-            }
-
-          case '/api/life-wiki/wiki/create':
-            return {
-              relPath: await engine.createWikiPage(
-                String(body.title ?? ''),
-                String(body.body ?? ''),
-                Array.isArray(body.sources) ? body.sources.map((x) => String(x)) : [],
-              ),
-            }
-
-          case '/api/life-wiki/areas/update':
-            return {
-              areas: await engine.updateAreas(
-                Array.isArray(body.areas) ? body.areas.map((x) => String(x)) : [],
-              ),
-            }
-
-          case '/api/life-wiki/git/commit':
-            return engine.commitSnapshot(
-              typeof body.message === 'string' ? body.message : undefined,
-            )
-
-          default: {
-            const err = new Error(`Unknown POST route: ${path}`) as Error & { statusCode?: number }
-            err.statusCode = 404
-            throw err
+            return { relPath: await eng.carryOverTasks(str(body.projectName), str(body.date), items) }
           }
+          case '/tasks/add': return { relPath: await eng.addTask(str(body.projectName), str(body.text), optStr(body.date), normalizePriority(body.priority)) }
+          case '/tasks/status': await eng.updateTaskFileStatus(str(body.relPath), str(body.status) as TaskFileStatus); return { updated: true }
+          case '/tasks/append': await eng.appendTaskEntry(str(body.relPath), body.section === 'reflection' ? 'reflection' : 'log', str(body.text)); return { updated: true }
+          case '/ideas/create': return { relPath: await eng.createIdea(str(body.title), str(body.ideaText)) }
+          case '/ideas/promote': return { relPath: await eng.promoteIdeaToProject(str(body.ideaName), { area: str(body.area), created: optStr(body.created), deadline: optStr(body.deadline), timeframe: optStr(body.timeframe), goal: optStr(body.goal) }) }
+          case '/ideas/cancel': return { relPath: await eng.cancelIdea(str(body.ideaName), optStr(body.reason)) }
+          case '/project/create': return { relPath: await eng.createProject({ name: str(body.name), area: str(body.area), created: optStr(body.created), deadline: optStr(body.deadline), timeframe: optStr(body.timeframe), idea: optStr(body.idea), goal: optStr(body.goal) }) }
+          case '/project/archive': return { relPath: await eng.archiveProject(str(body.projectName), body.finalStatus === 'cancel' ? 'cancel' : 'done') }
+          case '/project/restore': return { relPath: await eng.restoreProject(str(body.projectName)) }
+          case '/project/rename': return eng.renameProject(str(body.projectName), str(body.newName))
+          case '/project/meta':
+            await eng.updateProjectMeta(str(body.projectName), {
+              status: optStr(body.status) as ProjectStatus | undefined,
+              area: optStr(body.area), created: optStr(body.created), deadline: optStr(body.deadline),
+              timeframe: optStr(body.timeframe), goal: optStr(body.goal),
+            })
+            return { updated: true }
+          case '/project/plan/toggle': await eng.togglePlanItem(str(body.projectName), Number(body.lineIndex)); return { updated: true }
+          case '/project/plan/add': await eng.addPlanItem(str(body.projectName), str(body.text)); return { updated: true }
+          case '/inbox/add': await eng.addInboxItem(str(body.text), optStr(body.date)); return { updated: true }
+          case '/inbox/toggle': await eng.toggleInboxItem(Number(body.lineIndex)); return { updated: true }
+          case '/inbox/delete': await eng.deleteInboxItem(Number(body.lineIndex)); return { updated: true }
+          case '/inbox/to-idea': return { relPath: await eng.inboxToIdea(Number(body.lineIndex), optStr(body.title)) }
+          case '/inbox/to-task': return { relPath: await eng.inboxToTask(Number(body.lineIndex), str(body.projectName), optStr(body.date)) }
+          case '/reviews/generate': return { relPath: await eng.generateWeeklyReviewDraft(str(body.projectName), optStr(body.week)) }
+          case '/reviews/update':
+            await eng.updateReview(str(body.relPath), {
+              status: optStr(body.status) as ReviewStatus | undefined,
+              nextWeek: Array.isArray(body.nextWeek) ? body.nextWeek.map(String) : undefined,
+            })
+            return { updated: true }
+          case '/diary/append': return { relPath: await eng.appendDiary(str(body.text), optStr(body.date), optStr(body.time)) }
+          case '/wiki/create': return { relPath: await eng.createWikiPage(str(body.title), str(body.body), Array.isArray(body.sources) ? body.sources.map(String) : []) }
+          case '/areas/update': return { areas: await eng.updateAreas(Array.isArray(body.areas) ? body.areas.map(String) : []) }
+          case '/git/commit': return eng.commitSnapshot(optStr(body.message))
+          default: throw Object.assign(new Error(`Unknown POST route: ${path}`), { statusCode: 404 })
         }
       })
 
       sendJson(res, 200, { ok: true, data })
     } catch (caught) {
       const err = caught as Error & { statusCode?: number }
-      const code = typeof err.statusCode === 'number' ? err.statusCode : 400
-      sendJson(res, code, { ok: false, error: err instanceof Error ? err.message : String(err) })
+      sendJson(res, typeof err.statusCode === 'number' ? err.statusCode : 400, {
+        ok: false, error: err instanceof Error ? err.message : String(err),
+      })
     }
   }
 }
