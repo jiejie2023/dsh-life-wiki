@@ -5,6 +5,7 @@ export const name = 'life-wiki-client'
 export const inject = ['slots'] as const
 
 interface SlotsService {
+  inject?(name: 'main' | 'sidebar.panellist', setup: () => (() => void) | void): () => void
   register(
     slot:
       | { name: 'main'; key: string }
@@ -41,8 +42,9 @@ function LifeWikiIcon({ size = 18 }: { size?: number }) {
 }
 
 export function apply(ctx: ClientContext): void {
-  ctx.slots.register({ name: 'main', key: 'life-wiki' }, LifeWikiApp)
-  ctx.slots.register(
+  const { slots } = ctx
+  const registerMain = () => slots.register({ name: 'main', key: 'life-wiki' }, LifeWikiApp)
+  const registerSidebar = () => slots.register(
     {
       name: 'sidebar.panellist',
       id: 'life-wiki',
@@ -51,4 +53,14 @@ export function apply(ctx: ClientContext): void {
     },
     LifeWikiIcon,
   )
+
+  // The layout and sidebar can be declared and reloaded independently.
+  if (typeof slots.inject === 'function') {
+    slots.inject('main', registerMain)
+    slots.inject('sidebar.panellist', registerSidebar)
+  } else {
+    // Older hosts only expose direct registration.
+    registerMain()
+    registerSidebar()
+  }
 }

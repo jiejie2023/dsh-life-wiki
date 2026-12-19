@@ -1,6 +1,6 @@
 {
   "name": "dsh-life-wiki",
-  "version": "0.1.1-rc.2",
+  "version": "0.1.1-rc.3",
   "description": "Life Wiki（人生知识库）— 本地优先的 Markdown 个人项目、日记、复盘与知识库 DSH 插件",
   "license": "MIT",
   "repository": {
@@ -56,6 +56,7 @@
     "build": "node scripts/build.mjs",
     "test": "node --test test/vault.test.ts test/http.test.ts test/properties.test.ts",
     "test:all": "npm run typecheck && npm run build && npm test && node --test test/build.test.mjs",
+    "test:dsh": "node --test scripts/check-dsh.mjs",
     "sync:template": "node scripts/sync-template.mjs",
     "preview": "node scripts/preview.mjs"
   },

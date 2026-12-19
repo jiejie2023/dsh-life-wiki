@@ -24,6 +24,9 @@ export type RunActionFn = (
 function detectHostTheme(): 'light' | 'dark' {
   if (typeof document === 'undefined') return 'light'
   const root = document.documentElement, body = document.body
+  // DSH Desktop uses a boolean body attribute, including for system theme changes.
+  if (body?.hasAttribute('data-ds-dark-theme')) return 'dark'
+  if (body && root.hasAttribute('data-ds-theme-source')) return 'light'
   if (root.classList.contains('dark') || body?.classList.contains('dark') || root.getAttribute('data-theme') === 'dark' || body?.getAttribute('data-theme') === 'dark') return 'dark'
   if (root.classList.contains('light') || root.getAttribute('data-theme') === 'light') return 'light'
   try {
@@ -83,8 +86,8 @@ export function LifeWikiApp() {
     const sync = () => setTheme(detectHostTheme())
     sync()
     const obs = new MutationObserver(sync)
-    obs.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'data-theme'] })
-    if (document.body) obs.observe(document.body, { attributes: true, attributeFilter: ['class', 'data-theme'] })
+    obs.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'data-theme', 'data-ds-theme-source'] })
+    if (document.body) obs.observe(document.body, { attributes: true, attributeFilter: ['class', 'data-theme', 'data-ds-dark-theme'] })
     return () => obs.disconnect()
   }, [])
 
