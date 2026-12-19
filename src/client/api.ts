@@ -86,8 +86,8 @@ export const api = {
   archiveProject: (projectName: string, finalStatus: 'done' | 'cancel') => apiPost<{ relPath: string }>('/project/archive', { projectName, finalStatus }),
   restoreProject: (projectName: string) => apiPost<{ relPath: string }>('/project/restore', { projectName }),
   renameProject: (projectName: string, newName: string) => apiPost<{ name: string; relPath: string }>('/project/rename', { projectName, newName }),
-  updateProjectMeta: (projectName: string, patch: { status?: ProjectStatus; area?: string; created?: string; deadline?: string; goal?: string }) =>
-    apiPost<{ updated: boolean }>('/project/meta', { projectName, ...patch }),
+  updateProjectMeta: (projectName: string, patch: { status?: ProjectStatus; area?: string; created?: string; deadline?: string; goal?: string }, expectedGoal?: string) =>
+    apiPost<{ updated: boolean }>('/project/meta', { projectName, ...patch, expectedGoal }),
   togglePlanItem: (projectName: string, lineIndex: number, expectedLine: string) => apiPost<{ updated: boolean }>('/project/plan/toggle', { projectName, lineIndex, expectedLine }),
   addPlanItem: (projectName: string, text: string) => apiPost<{ updated: boolean }>('/project/plan/add', { projectName, text }),
   addInboxItem: (text: string, date?: string) => apiPost<{ updated: boolean }>('/inbox/add', { text, date }),

@@ -50,7 +50,8 @@ export function ProjectsView({ snapshot, resetSignal = 0, onOpenFile, onRunActio
   const [selectedArchived, setSelectedArchived] = useState(false)
   const [detailTab, setDetailTab] = useState<DetailTab>('plan')
   const [newPlanText, setNewPlanText] = useState('')
-  const [goalDraft, setGoalDraft] = useState<string | null>(null)
+  const [goalDraft, setGoalDraft] = useState<{ base: string; text: string } | null>(null)
+  const [savingGoal, setSavingGoal] = useState(false)
   const [editingTitle, setEditingTitle] = useState(false)
   const [titleDraft, setTitleDraft] = useState('')
   const [statusMenuOpen, setStatusMenuOpen] = useState(false)
@@ -94,7 +95,7 @@ export function ProjectsView({ snapshot, resetSignal = 0, onOpenFile, onRunActio
     : null
   const activeIdea = selectedIdeaName ? (snapshot.ideas.find((i) => i.name === selectedIdeaName) ?? null) : null
 
-  const displayedGoal = goalDraft ?? activeDetail?.goal ?? ''
+  const displayedGoal = goalDraft?.text ?? activeDetail?.goal ?? ''
   useEffect(() => { if (goalRef.current) { goalRef.current.style.height = 'auto'; goalRef.current.style.height = `${goalRef.current.scrollHeight}px` } }, [displayedGoal, activeDetail?.name])
 
   useEffect(() => {
@@ -168,10 +169,26 @@ export function ProjectsView({ snapshot, resetSignal = 0, onOpenFile, onRunActio
       : { toast })
   })
 
-  const patchMeta = (project: ProjectCard, patch: Partial<Pick<ProjectCard, 'status' | 'area' | 'created' | 'deadline' | 'goal'>>) =>
+  const patchMeta = (project: ProjectCard, patch: Partial<Pick<ProjectCard, 'status' | 'area' | 'created' | 'deadline'>>) =>
     void onRunAction(() => api.updateProjectMeta(project.name, patch), {
       optimistic: (prev) => ({ ...prev, projects: prev.projects.map((p) => (p.name === project.name ? { ...p, ...patch } : p)) }),
     })
+
+  const saveGoal = async (project: ProjectCard) => {
+    if (!goalDraft || savingGoal) return
+    const goal = goalDraft.text.trim()
+    if (goal === goalDraft.base) {
+      setGoalDraft(null)
+      return
+    }
+    setSavingGoal(true)
+    try {
+      const ok = await onRunAction(() => api.updateProjectMeta(project.name, { goal }, goalDraft.base))
+      if (ok) setGoalDraft((current) => current === goalDraft ? null : current)
+    } finally {
+      setSavingGoal(false)
+    }
+  }
 
   const handleAddPlan = async (project: ProjectCard) => {
     const val = newPlanText.trim()
@@ -361,11 +378,22 @@ export function ProjectsView({ snapshot, resetSignal = 0, onOpenFile, onRunActio
 
           {!activeDetail.archived ? (
             goalDraft !== null || !activeDetail.goal ? (
-              <textarea ref={goalRef} className="lw-goal-edit" rows={1} autoFocus={goalDraft !== null} value={goalDraft ?? ''} onChange={(e) => setGoalDraft(e.target.value)}
-                onBlur={() => { const g = goalDraft?.trim(); setGoalDraft(null); if (g !== undefined && g !== activeDetail.goal.trim()) patchMeta(activeDetail, { goal: g }) }}
-                placeholder="写一句可检验的项目目标…" />
+              <>
+                <textarea ref={goalRef} className="lw-goal-edit" rows={1} autoFocus={goalDraft !== null}
+                  readOnly={savingGoal} value={goalDraft?.text ?? ''}
+                  onChange={(e) => setGoalDraft({ base: goalDraft?.base ?? activeDetail.goal, text: e.target.value })}
+                  onBlur={() => void saveGoal(activeDetail)}
+                  placeholder="写一句可检验的项目目标…" />
+                {goalDraft && goalDraft.base !== activeDetail.goal && (
+                  <div className="lw-muted">
+                    最新目标为「{activeDetail.goal}」。请对照上方草稿。
+                    <button type="button" className="lw-btn lw-btn-sm" onClick={() => setGoalDraft(null)}>采用最新目标</button>
+                    <button type="button" className="lw-btn lw-btn-sm" onClick={() => setGoalDraft({ ...goalDraft, base: activeDetail.goal })}>基于最新目标继续编辑</button>
+                  </div>
+                )}
+              </>
             ) : (
-              <div className="lw-goal-edit" style={{ cursor: 'text' }} title="点击编辑目标" onClick={() => setGoalDraft(activeDetail.goal)}>
+              <div className="lw-goal-edit" style={{ cursor: 'text' }} title="点击编辑目标" onClick={() => setGoalDraft({ base: activeDetail.goal, text: activeDetail.goal })}>
                 <InlineText text={activeDetail.goal} baseRelPath={activeDetail.homepageRelPath} onOpenFile={(rel) => onOpenFile(rel)} />
               </div>
             )
@@ -383,7 +411,7 @@ export function ProjectsView({ snapshot, resetSignal = 0, onOpenFile, onRunActio
           {(detailTab === 'resources' || detailTab === 'outputs') && (
             <div className="lw-tabs-bar-right"><button type="button" className="lw-btn lw-btn-sm lw-btn-ghost" onClick={() => onOpenFile(detailTab === 'resources' ? activeDetail.resourcesRelPath : activeDetail.outputsRelPath, { edit: true })}>编辑原文</button></div>
           )}
-          {detailTab === 'reviews' && !activeDetail.archived && !activeDetail.reviewFiles.some((r) => r.week === snapshot.week) && (
+          {detailTab === 'reviews' && !activeDetail.archived && !activeDetail.reviewFiles.some((r) => r.week === snapshot.week && !r.isPlaceholder) && (
             <div className="lw-tabs-bar-right"><button type="button" className="lw-btn lw-btn-sm lw-btn-ghost" onClick={() => void onRunAction(() => api.generateWeeklyReview(activeDetail.name, snapshot.week), { toast: `已生成 ${snapshot.week} 周复盘` })}>生成本周复盘</button></div>
           )}
         </div>

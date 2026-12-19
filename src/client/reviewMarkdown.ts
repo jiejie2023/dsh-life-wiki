@@ -27,7 +27,7 @@ const REFLECTION_HEADINGS = ['问题与反思', '反思'] as const
 const LEGACY_REFLECTION_HEADINGS = ['没做的', '原因', '经验'] as const
 const NEXT_WEEK_HEADINGS = ['下周重点', '下周'] as const
 
-const stripListPrefix = (line: string) => line.trim().replace(/^(?:\d+[.、]\s*|[-*•·]\s+)/, '').trim()
+const stripListPrefix = (line: string) => line.trim().replace(/^(?:\d+(?:\.(?!\d)|、)\s*|[-*•·]\s+)/, '').trim()
 
 export function parseReviewWeekLine(raw: string): ReviewWeekItem | null {
   const cleaned = stripListPrefix(raw)
@@ -122,9 +122,10 @@ export function parseReviewSections(markdown: string): ReviewDraft {
 }
 
 export function applyReviewSections(originalMarkdown: string, draft: ReviewDraft): string {
+  const orig = parseReviewSections(originalMarkdown)
   const origLines = splitLines(originalMarkdown).lines
   const hasNewReflectionHeading = Boolean(findAnySection(origLines, REFLECTION_HEADINGS))
-  const origReflections = extractReflections(origLines)
+  const origReflections = orig.reflections
 
   let next = updateFrontmatterFields(originalMarkdown, { status: draft.status })
   let num = 0
@@ -140,19 +141,22 @@ export function applyReviewSections(originalMarkdown: string, draft: ReviewDraft
     if (twLines.length > 0) twLines.push('')
     twLines.push(draft.totalHoursLine)
   }
-  next = replaceSectionBody(next, '本周进展', twLines, ['本周'])
+  const progressChanged = draft.totalHoursLine !== orig.totalHoursLine ||
+    draft.thisWeekItems.length !== orig.thisWeekItems.length ||
+    draft.thisWeekItems.some((item, i) => item.done !== orig.thisWeekItems[i]?.done || item.text !== orig.thisWeekItems[i]?.text)
+  if (progressChanged) next = replaceSectionBody(next, '本周进展', twLines, ['本周'])
 
   const cleanedReflections = draft.reflections.map((s) => s.trim()).filter(Boolean)
   const reflectionLines = cleanedReflections.map((s) => (/^\*\*[^*]+\*\*$/.test(s) ? s : `- ${s}`))
-  if (hasNewReflectionHeading) {
-    next = replaceSectionBody(next, '问题与反思', reflectionLines, ['反思'])
-  } else if (
-    cleanedReflections.length !== origReflections.length ||
-    cleanedReflections.some((s, i) => s !== origReflections[i])
-  ) {
-    next = migrateLegacyReflections(next, reflectionLines)
+  if (cleanedReflections.length !== origReflections.length ||
+      cleanedReflections.some((s, i) => s !== origReflections[i])) {
+    next = hasNewReflectionHeading
+      ? replaceSectionBody(next, '问题与反思', reflectionLines, ['反思'])
+      : migrateLegacyReflections(next, reflectionLines)
   }
 
+  if (draft.nextWeekItems.length === orig.nextWeekItems.length &&
+      draft.nextWeekItems.every((s, i) => s === orig.nextWeekItems[i])) return next
   const nextWeekLines = draft.nextWeekItems.map((s) => s.trim()).filter(Boolean).map((s, i) => `${i + 1}. ${s}`)
   return replaceSectionBody(next, '下周重点', nextWeekLines, ['下周'])
 }

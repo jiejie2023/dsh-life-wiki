@@ -37,6 +37,7 @@ const MIME_BY_EXT: Record<string, string> = {
   '.webp': 'image/webp', '.gif': 'image/gif', '.svg': 'image/svg+xml', '.pdf': 'application/pdf',
 }
 const EMPTY_REVIEW = '---\nstatus: draft\n---\n\n## 本周进展\n\n本周投入：0 小时\n\n## 问题与反思\n\n## 下周重点\n'
+const isEmptyReview = (text: string) => text.replace(/\r\n/g, '\n') === EMPTY_REVIEW
 const GIT_TTL_MS = 8_000
 const RACY_GUARD_NS = 30_000_000n // 30ms racy-mtime window (same invariant as git's racy-git)
 const RAW_HEAD_BYTES = 12 * 1024
@@ -75,7 +76,7 @@ export interface LifeWikiEngine {
   archiveProject(projectName: string, finalStatus: 'done' | 'cancel'): Promise<string>
   restoreProject(projectName: string): Promise<string>
   renameProject(projectName: string, newName: string): Promise<{ name: string; relPath: string }>
-  updateProjectMeta(projectName: string, patch: { status?: ProjectStatus; area?: string; created?: string; deadline?: string; timeframe?: string; goal?: string }): Promise<void>
+  updateProjectMeta(projectName: string, patch: { status?: ProjectStatus; area?: string; created?: string; deadline?: string; timeframe?: string; goal?: string }, expectedGoal?: string): Promise<void>
   togglePlanItem(projectName: string, lineIndex: number): Promise<void>
   addPlanItem(projectName: string, text: string): Promise<void>
   addInboxItem(text: string, dateStr?: string): Promise<void>
@@ -298,14 +299,35 @@ async function scanAllDiaries(rootDir: string, cache: VaultCache): Promise<Diary
       summarizeDiary(m[1]!, relPath, false, await readFile(abs, 'utf8'), [])))?.value ?? null
   }))
   const byDate = new Map<string, DiaryEntrySummary>()
-  for (const item of results) if (item && (!byDate.has(item.date) || item.isFolder)) byDate.set(item.date, item)
+  for (const item of results) {
+    if (!item) continue
+    const other = byDate.get(item.date)
+    if (!other) {
+      byDate.set(item.date, item)
+      continue
+    }
+    // Old standalone diaries and later photo folders can coexist. Never rewrite the originals.
+    const [single, folder] = item.isFolder ? [other, item] : [item, other]
+    const fm = parseFrontmatter(folder.content)
+    const folderBody = fm.lines.slice(fm.bodyStartLine).join('\n').trim()
+    if (!folderBody) {
+      byDate.set(item.date, { ...single, images: folder.images })
+      continue
+    }
+    const content = single.content.trimEnd() + '\n\n' + folderBody
+    const merged = summarizeDiary(item.date, folder.relPath, true, content, folder.images)
+    merged.entryCount = single.entryCount + folder.entryCount
+    merged.parts = [single, folder].map(({ relPath, content }) => ({ relPath, content }))
+    byDate.set(item.date, merged)
+  }
   return [...byDate.values()].sort((a, b) => b.date.localeCompare(a.date))
 }
 
 async function readReviewFile(rootDir: string, cache: VaultCache, projectName: string, week: string, relPath: string) {
   const abs = join(rootDir, relPath)
   const hit = await readCached(cache, `review:${abs}`, abs, async () => {
-    const fm = parseFrontmatter(await readFile(abs, 'utf8'))
+    const content = await readFile(abs, 'utf8')
+    const fm = parseFrontmatter(content)
     const summaryLines: string[] = []
     let totalHoursText = ''
     const tw = findAnySection(fm.lines, ['本周进展', '本周'])
@@ -320,9 +342,9 @@ async function readReviewFile(rootDir: string, cache: VaultCache, projectName: s
       const s = (fm.lines[i] ?? '').trim().replace(/^\d+\.\s*/, '').replace(/^-\s*/, '').trim()
       if (s) nextWeekItems.push(s)
     }
-    return { status: parseReviewStatus(fm.fields.status), summaryLines: summaryLines.slice(0, 10), totalHoursText, nextWeekItems }
+    return { isPlaceholder: isEmptyReview(content), status: parseReviewStatus(fm.fields.status), summaryLines: summaryLines.slice(0, 10), totalHoursText, nextWeekItems }
   })
-  const v = hit?.value ?? { status: null, summaryLines: [], totalHoursText: '', nextWeekItems: [] }
+  const v = hit?.value ?? { isPlaceholder: false, status: null, summaryLines: [], totalHoursText: '', nextWeekItems: [] }
   return { mtimeMs: hit?.mtimeMs ?? 0, review: { projectName, week, relPath, ...v } satisfies ReviewSummary }
 }
 
@@ -474,6 +496,26 @@ async function scanRawEntries(rootDir: string, cache: VaultCache): Promise<RawEn
   return items.sort((a, b) => b.entry.fetched.localeCompare(a.entry.fetched) || b.mtimeMs - a.mtimeMs || a.entry.name.localeCompare(b.entry.name, 'zh-CN')).map((x) => x.entry)
 }
 
+// Match a complete project path in a source entry or a local Markdown link.
+// A single pass avoids rewriting the newly inserted path a second time.
+function rewriteProjectRefs(text: string, from: string, to: string): string {
+  const oldName = basename(from)
+  const newName = basename(to)
+  const encodePath = (path: string) => path.split('/').map(encodeURIComponent).join('/')
+  const encodedFrom = encodePath(from)
+  const escapePattern = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const prefix = /(^[ \t]*(?:-\s+|sources:\s*\[)?|\]\(\s*<?|[,[]\s*)(["']?(?:\.\.\/|\.\/|\/)?)/.source
+  const project = [from, encodedFrom].map(escapePattern).join('|')
+  const home = [oldName, encodeURIComponent(oldName)].map(escapePattern).join('|')
+  const pattern = new RegExp(prefix + '(' + project + ')/(?:((' + home + ')\\.md)(?=$|[?#\\s)>"\',\\]]))?', 'gm')
+  return text.replace(pattern, (_match, lead, relative, path, file, name) => {
+    const encoded = path !== from || (file && name !== oldName)
+    const target = encoded ? encodePath(to) : to
+    const filename = encoded ? encodeURIComponent(newName) : newName
+    return lead + relative + target + '/' + (file ? filename + '.md' : '')
+  })
+}
+
 export function createLifeWikiEngine(rootDirInput: string, options: LifeWikiEngineOptions = {}, sharedCache?: VaultCache): LifeWikiEngine {
   const rootDir = resolve(rootDirInput)
   const now = options.now ?? (() => new Date())
@@ -524,8 +566,87 @@ export function createLifeWikiEngine(rootDirInput: string, options: LifeWikiEngi
       return joinLines(lines, eol)
     })
 
+  async function moveProject(from: string, to: string, status?: ProjectStatus) {
+    const src = resolveVaultPath(rootDir, from).absPath
+    const dst = resolveVaultPath(rootDir, to).absPath
+    const oldName = basename(src)
+    const newName = basename(dst)
+    const caseOnly = from.toLowerCase() === to.toLowerCase() && process.platform === 'win32'
+    if (RESERVED_DIRS.has(oldName.toLowerCase())) throw new Error('不能移动保留目录')
+    if (!(await exists(src))) throw new Error(`找不到项目：${oldName}`)
+    if (await exists(dst) && !caseOnly) {
+      throw Object.assign(new Error(`项目已存在：${newName}`), { statusCode: 409 })
+    }
+    const home = `${from}/${oldName}.md`
+    const hasHome = await exists(join(rootDir, home))
+    if (hasHome && newName !== oldName && !caseOnly && await exists(join(src, newName + '.md'))) {
+      throw Object.assign(new Error(`项目内已存在同名文件：${newName}.md`), { statusCode: 409 })
+    }
+
+    const edits: Array<{ path: string; before: string; after: string }> = []
+    if (status && hasHome) {
+      const before = (await readVaultFile(home)).content
+      edits.push({ path: `${to}/${newName}.md`, before, after: updateFrontmatterFields(before, { status }) })
+    }
+    const wikiDir = join(rootDir, 'wiki')
+    const files = await readdir(wikiDir, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error
+      return []
+    })
+    for (const file of files) {
+      if (!file.isFile() || !file.name.toLowerCase().endsWith('.md')) continue
+      const path = 'wiki/' + file.name
+      const before = (await readVaultFile(path)).content
+      const after = rewriteProjectRefs(before, from, to)
+      if (before !== after) edits.push({ path, before, after })
+    }
+
+    const move = async (a: string, b: string) => {
+      if (!caseOnly) return rename(a, b)
+      const tmp = join(dirname(a), '.life-wiki-rename-' + randomUUID())
+      await rename(a, tmp)
+      try { await rename(tmp, b) }
+      catch (error) { await rename(tmp, a); throw error }
+    }
+    const undo: Array<() => Promise<void>> = []
+    try {
+      await mkdir(dirname(dst), { recursive: true })
+      await move(src, dst)
+      undo.push(() => move(dst, src))
+      if (hasHome && newName !== oldName) {
+        const oldHome = join(dst, oldName + '.md')
+        const newHome = join(dst, newName + '.md')
+        await move(oldHome, newHome)
+        undo.push(() => move(newHome, oldHome))
+      }
+      for (const edit of edits) {
+        await writeVaultFile(edit.path, edit.after, edit.before)
+        undo.push(() => writeVaultFile(edit.path, edit.before, edit.after))
+      }
+    } catch (error) {
+      const failures = []
+      for (const restore of undo.reverse()) {
+        try { await restore() } catch (e) { failures.push(e) }
+      }
+      if (failures.length) throw new AggregateError([error, ...failures], `项目移动回滚不完整，请核对 ${from}、${to} 和 Wiki 引用`)
+      throw error
+    } finally {
+      invalidate()
+    }
+  }
+
+  async function requireProject(name: string): Promise<string> {
+    const safe = sanitizeSegment(name)
+    const home = resolveVaultPath(rootDir, `projects/${safe}/${safe}.md`).absPath
+    if (safe !== name || RESERVED_DIRS.has(safe.toLowerCase()) || !(await stat(home).catch(() => null))?.isFile()) {
+      throw Object.assign(new Error('项目不存在、已改名或已归档，请刷新后重新选择项目'), { statusCode: 409 })
+    }
+    return safe
+  }
+
   async function createTaskFile(projectName: string, dateStr?: string): Promise<string> {
-    const safe = sanitizeSegment(projectName), date = dateStr ?? formatLocalDate(now())
+    const safe = await requireProject(projectName)
+    const date = dateStr ?? formatLocalDate(now())
     const relPath = `projects/${safe}/01_tasks/${date}.md`
     if (!(await exists(resolveVaultPath(rootDir, relPath).absPath))) {
       await writeVaultFile(relPath, '---\nstatus: todo\n---\n\n## 任务\n\n## 日志\n\n## 反思\n', null)
@@ -892,26 +1013,17 @@ export function createLifeWikiEngine(rootDirInput: string, options: LifeWikiEngi
     },
 
     async archiveProject(projectName, finalStatus) {
-      const safe = sanitizeSegment(projectName), src = resolveVaultPath(rootDir, `projects/${safe}`).absPath, dst = resolveVaultPath(rootDir, `projects/99_archives/${safe}`).absPath
-      if (!(await exists(src))) throw new Error(`找不到项目：${safe}`)
-      if (await exists(dst)) throw new Error(`归档目录已存在同名项目：${safe}`)
-      const homeRel = `projects/${safe}/${safe}.md`
-      if (await exists(join(rootDir, homeRel))) await modifyVaultFile(homeRel, (c) => updateFrontmatterFields(c, { status: finalStatus }))
-      await mkdir(dirname(dst), { recursive: true })
-      await rename(src, dst)
-      invalidate()
-      return `projects/99_archives/${safe}`
+      const name = sanitizeSegment(projectName)
+      const to = `projects/99_archives/${name}`
+      await moveProject(`projects/${name}`, to, finalStatus)
+      return to
     },
 
     async restoreProject(projectName) {
-      const safe = sanitizeSegment(projectName), src = resolveVaultPath(rootDir, `projects/99_archives/${safe}`).absPath, dst = resolveVaultPath(rootDir, `projects/${safe}`).absPath
-      if (!(await exists(src))) throw new Error(`找不到已归档项目：${safe}`)
-      if (await exists(dst)) throw new Error(`活跃项目中已存在同名项目：${safe}`)
-      await rename(src, dst)
-      const homeRel = `projects/${safe}/${safe}.md`
-      if (await exists(join(rootDir, homeRel))) await modifyVaultFile(homeRel, (c) => updateFrontmatterFields(c, { status: 'doing' }))
-      invalidate()
-      return `projects/${safe}`
+      const name = sanitizeSegment(projectName)
+      const to = `projects/${name}`
+      await moveProject(`projects/99_archives/${name}`, to, 'doing')
+      return to
     },
 
     async renameProject(projectName, newName) {
@@ -923,41 +1035,18 @@ export function createLifeWikiEngine(rootDirInput: string, options: LifeWikiEngi
       if (trimmed.endsWith('.')) throw new Error('项目名称不能以点号结尾')
       const safeNew = sanitizeSegment(trimmed)
       if (RESERVED_DIRS.has(safeNew.toLowerCase())) throw new Error(`保留目录名不可使用：${safeNew}`)
-      const srcDir = resolveVaultPath(rootDir, `projects/${safeOld}`).absPath
-      if (!(await exists(srcDir))) throw new Error(`找不到项目：${safeOld}`)
-      const nextHomeRel = `projects/${safeNew}/${safeNew}.md`
-      if (safeOld === safeNew) return { name: safeOld, relPath: nextHomeRel }
-      const dstDir = resolveVaultPath(rootDir, `projects/${safeNew}`).absPath, isCase = safeOld.toLowerCase() === safeNew.toLowerCase()
-      if (!isCase && (await exists(dstDir))) throw Object.assign(new Error(`项目已存在：${safeNew}`), { statusCode: 409 })
-      if (!isCase && (await exists(join(srcDir, `${safeOld}.md`))) && (await exists(join(srcDir, `${safeNew}.md`)))) throw Object.assign(new Error(`项目内已存在同名文件：${safeNew}.md`), { statusCode: 409 })
-      const move = async (a: string, b: string, tmp: string) => {
-        if (!isCase) { await rename(a, b); return }
-        await rename(a, tmp)
-        try { await rename(tmp, b) } catch (e) { await rename(tmp, a).catch(() => {}); throw e }
-      }
-      await move(srcDir, dstDir, resolveVaultPath(rootDir, `projects/.life-wiki-rename-${randomUUID()}`).absPath)
-      try {
-        const oldHome = join(dstDir, `${safeOld}.md`)
-        if (await exists(oldHome)) await move(oldHome, join(dstDir, `${safeNew}.md`), join(dstDir, `.life-wiki-rename-${randomUUID()}.md`))
-      } catch (e) {
-        await move(dstDir, srcDir, resolveVaultPath(rootDir, `projects/.life-wiki-rollback-${randomUUID()}`).absPath).catch(() => {})
-        throw e
-      }
-      const wikiDir = join(rootDir, 'wiki'), wikiFiles = await readdir(wikiDir).catch(() => [] as string[])
-      const oldP = `projects/${safeOld}/`, newP = `projects/${safeNew}/`, oldE = `projects/${encodeURIComponent(safeOld)}/`, newE = `projects/${encodeURIComponent(safeNew)}/`
-      await Promise.all(wikiFiles.filter((f) => f.toLowerCase().endsWith('.md')).map(async (f) => {
-        const orig = await readUtf8IfExists(join(wikiDir, f))
-        if (!orig || (!orig.includes(oldP) && !orig.includes(oldE))) return
-        const next = orig.replaceAll(`${oldP}${safeOld}.md`, `${newP}${safeNew}.md`).replaceAll(oldP, newP).replaceAll(`${oldE}${encodeURIComponent(safeOld)}.md`, `${newE}${encodeURIComponent(safeNew)}.md`).replaceAll(oldE, newE)
-        if (next !== orig) await writeVaultFile(`wiki/${f}`, next, orig)
-      }))
-      invalidate()
-      return { name: safeNew, relPath: nextHomeRel }
+      if (safeOld !== safeNew) await moveProject(`projects/${safeOld}`, `projects/${safeNew}`)
+      else await requireProject(safeOld)
+      return { name: safeNew, relPath: `projects/${safeNew}/${safeNew}.md` }
     },
 
-    async updateProjectMeta(projectName, patch) {
+    async updateProjectMeta(projectName, patch, expectedGoal) {
       const safe = sanitizeSegment(projectName)
       await modifyVaultFile(`projects/${safe}/${safe}.md`, (c) => {
+        if (patch.goal !== undefined && expectedGoal !== undefined &&
+            getSectionText(splitLines(c).lines, '目标') !== expectedGoal) {
+          throw Object.assign(new Error('项目目标已在其他地方更新，请保留草稿，刷新后对照最新目标'), { statusCode: 409 })
+        }
         const upd: Record<string, string> = {}
         for (const k of ['status', 'area', 'created', 'deadline', 'timeframe'] as const) if (patch[k] !== undefined) upd[k] = patch[k]!
         let next = Object.keys(upd).length ? updateFrontmatterFields(c, upd) : c
@@ -1009,7 +1098,7 @@ export function createLifeWikiEngine(rootDirInput: string, options: LifeWikiEngi
     },
 
     async generateWeeklyReviewDraft(projectName, weekStrInput) {
-      const safe = sanitizeSegment(projectName), weekStr = weekStrInput ?? formatIsoWeek(now()), range = isoWeekDateRange(weekStr)
+      const safe = await requireProject(projectName), weekStr = weekStrInput ?? formatIsoWeek(now()), range = isoWeekDateRange(weekStr)
       const tasksDir = resolveVaultPath(rootDir, `projects/${safe}/01_tasks`).absPath
       const files = (await readdir(tasksDir).catch(() => [] as string[])).filter((f) => DATE_FILE_RE.test(f) && f.slice(0, 10) >= range.start && f.slice(0, 10) <= range.end).sort()
       const items: string[] = []
@@ -1028,7 +1117,7 @@ export function createLifeWikiEngine(rootDirInput: string, options: LifeWikiEngi
       catch (err) {
         if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err
         const ex = await readFile(absPath, 'utf8')
-        if (ex.replace(/\r\n/g, '\n') === EMPTY_REVIEW) await writeVaultFile(relPath, body, ex)
+        if (isEmptyReview(ex)) await writeVaultFile(relPath, body, ex)
       }
       return relPath
     },
@@ -1047,7 +1136,12 @@ export function createLifeWikiEngine(rootDirInput: string, options: LifeWikiEngi
       if (!v) throw new Error('日记内容不能为空')
       const cur = now(), date = dateStr ?? formatLocalDate(cur), time = timeStr ?? formatLocalTime(cur)
       const isDir = (await stat(join(rootDir, 'raw', 'me', 'diary', date)).catch(() => null))?.isDirectory()
-      const relPath = isDir ? `raw/me/diary/${date}/日记.md` : `raw/me/diary/${date}.md`
+      let relPath = `raw/me/diary/${date}.md`
+      if (isDir) {
+        const files = await readdir(join(rootDir, 'raw', 'me', 'diary', date))
+        const md = files.includes('日记.md') ? '日记.md' : files.find((f) => f.endsWith('.md'))
+        relPath = `raw/me/diary/${date}/${md ?? '日记.md'}`
+      }
       const ex = await readUtf8IfExists(join(rootDir, relPath))
       if (ex === null) { await writeVaultFile(relPath, `---\ndate: ${date}\n---\n\n## ${time}\n\n${v}\n`, null); return relPath }
       const eol = ex.includes('\r\n') ? '\r\n' : '\n'

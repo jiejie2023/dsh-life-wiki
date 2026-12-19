@@ -142,7 +142,7 @@ export function ProjectReviewPanel({ project, currentWeek, onOpenFile, onRunActi
   }, [project.name, project.reviewFiles.length, latestWeek, selectedWeek])
 
   const selected = project.reviewFiles.find((r) => r.week === selectedWeek) ?? project.reviewFiles[0] ?? null
-  const { rawContent, draft, loading, saving, commitDraft, flushSave } = useReviewEditor(selected?.relPath ?? null, selected?.relPath ?? '', null, onRunAction)
+  const { rawContent, draft, loading, saving, commitDraft, flushSave } = useReviewEditor(selected?.relPath ?? null, selected?.isPlaceholder ? 'empty' : 'filled', null, onRunAction)
 
   useEffect(() => { setMode('progress') }, [selected?.relPath])
   useDismiss(menuOpen || statusMenuOpen, [
@@ -169,7 +169,7 @@ export function ProjectReviewPanel({ project, currentWeek, onOpenFile, onRunActi
   const curIdx = weeksAsc.indexOf(selected.week)
   const prevWeek = curIdx > 0 ? weeksAsc[curIdx - 1]! : null
   const nextWeek = curIdx >= 0 && curIdx < weeksAsc.length - 1 ? weeksAsc[curIdx + 1]! : null
-  const hasCurrent = project.reviewFiles.some((r) => r.week === currentWeek)
+  const hasCurrent = project.reviewFiles.some((r) => r.week === currentWeek && !r.isPlaceholder)
 
   return (
     <div className="lw-stack" style={{ gap: 6 }}>

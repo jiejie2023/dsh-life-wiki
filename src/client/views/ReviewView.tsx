@@ -98,7 +98,7 @@ export function ReviewView({ snapshot, selectedWeek, onWeekChange, onOpenFile, o
   }, [snapshot.week, selectedWeek, reviewCenter.availableWeeks])
 
   const reviewedMetrics = useMemo(() => reviewCenter.projectMetrics.filter((m) => m.review), [reviewCenter.projectMetrics])
-  const missingMetrics = useMemo(() => reviewCenter.projectMetrics.filter((m) => !m.review), [reviewCenter.projectMetrics])
+  const missingMetrics = useMemo(() => reviewCenter.projectMetrics.filter((m) => !m.review || m.review.isPlaceholder), [reviewCenter.projectMetrics])
   const range = isSwitchingWeek ? isoWeekDateRange(selectedWeek) : reviewCenter.weekRange
   const displayRange = `${range.start.slice(5)} ~ ${range.end.slice(5)}`
 

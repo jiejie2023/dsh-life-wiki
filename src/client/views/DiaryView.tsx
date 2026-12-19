@@ -199,19 +199,27 @@ export function DiaryView({ snapshot, defaultDate, onOpenFile, onRunAction }: Di
               {selectedMonth === 'ALL' && !selectedDayFilter && <div className="lw-diary-month-head">{formatMonthLabel(ym)}</div>}
               {entries.map((entry) => {
                 const { day, weekday } = parseDayMeta(entry.date)
-                const segs = parseDiarySegments(entry.content, entry.date)
+                const parts = entry.parts ?? [entry]
+                const segs = parts.flatMap((part) =>
+                  parseDiarySegments(part.content, entry.date).map((seg) => ({ ...seg, path: part.relPath })))
                 const extraImgs = unreferencedImages(entry)
                 return (
                   <article key={entry.relPath} className="lw-diary-entry lw-diary-day">
                     <div className="lw-diary-gutter"><span className="lw-diary-daynum">{day}</span><span className="lw-diary-weekday">{weekday}</span></div>
                     <div className="lw-diary-body">
                       <div className="lw-hover-actions lw-diary-edit-btn">
-                        <button type="button" className="lw-icon-btn" style={{ height: 24, minWidth: 24 }} title="编辑原文" onClick={() => onOpenFile(entry.relPath, { edit: true })}><IconFile size={13.5} /></button>
+                        {parts.map((part, index) => (
+                          <button key={part.relPath} type="button" className="lw-icon-btn" style={{ height: 24, minWidth: 24 }}
+                            title={parts.length === 1 ? '编辑原文' : part.relPath}
+                            onClick={() => onOpenFile(part.relPath, { edit: true })}>
+                            <IconFile size={13.5} />{parts.length > 1 && (index === 0 ? '文字' : '图文')}
+                          </button>
+                        ))}
                       </div>
                       {segs.length === 0 ? <span className="lw-muted">空白日记</span> : segs.map((seg, i) => (
                         <div key={`${entry.date}-${i}`} className="lw-diary-seg">
                           {seg.time && <span className="lw-diary-time">{seg.time}</span>}
-                          <MarkdownView content={seg.body} baseRelPath={entry.relPath} hideFrontmatter onOpenImage={setLightboxSrc} onOpenFile={(rel) => onOpenFile(rel)} />
+                          <MarkdownView content={seg.body} baseRelPath={seg.path} hideFrontmatter onOpenImage={setLightboxSrc} onOpenFile={(rel) => onOpenFile(rel)} />
                         </div>
                       ))}
                       {extraImgs.length > 0 && (

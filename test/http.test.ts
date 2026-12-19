@@ -332,3 +332,41 @@ it('rejects stale vault, document and checkbox writes through the actual handler
     await rm(tmp, { recursive: true, force: true })
   }
 })
+
+it('guards project goals and stale task routing through the HTTP handler', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'life-wiki-goal-'))
+  try {
+    const settings = await createSettingsStore({ settingsFile: join(root, 'settings.json'), initialDataDir: root })
+    const handler = createHttpHandler({ settings })
+    const server = createServer(handler)
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    try {
+      const addr = server.address()
+      assert.ok(addr && typeof addr !== 'string')
+      const url = 'http://127.0.0.1:' + addr.port + '/api/life-wiki/'
+      const post = async (path: string, data: Record<string, unknown>) => {
+        const response = await fetch(url + path, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-life-wiki': '1', 'x-life-wiki-vault': encodeURIComponent(root) },
+          body: JSON.stringify({ projectName: '课程', ...data }),
+        })
+        await response.text()
+        return response.status
+      }
+      assert.equal(await post('project/create', { name: '课程', area: '工作', goal: '原目标' }), 200)
+      assert.equal(await post('project/meta', { area: '学习' }), 200)
+      assert.equal(await post('project/meta', { expectedGoal: '原目标', goal: '新目标' }), 200)
+      assert.equal(await post('project/meta', { expectedGoal: '原目标', goal: '旧页面提交' }), 409)
+      assert.equal(await post('project/meta', { goal: '无原值' }), 409)
+      const home = await readFile(join(root, 'projects/课程/课程.md'), 'utf8')
+      assert.match(home, /area: 学习[\s\S]*新目标/)
+      assert.equal(await post('project/archive', {}), 200)
+      assert.equal(await post('tasks/add', { text: '旧窗口任务' }), 409)
+      assert.equal(await post('project/restore', {}), 200)
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

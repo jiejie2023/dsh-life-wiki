@@ -75,6 +75,7 @@ export interface DiaryEntrySummary {
   exists: boolean
   relPath: string
   isFolder: boolean
+  parts?: Array<{ relPath: string; content: string }>
   preview: string
   content: string
   entryCount: number
@@ -100,6 +101,7 @@ export interface TaskFileSummary {
 }
 
 export interface ReviewSummary {
+  isPlaceholder: boolean
   projectName: string
   week: string
   relPath: string

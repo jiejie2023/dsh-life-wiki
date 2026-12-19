@@ -746,6 +746,7 @@ describe('Life Wiki data preservation', () => {
   it('reads all legacy and canonical sections after appending tasks and notes', async () => {
     await withTempDir(async dir => {
       const engine = createLifeWikiEngine(dir)
+      await engine.createProject({ name: '示例', area: '工作' })
       const path = await engine.createTaskFile('示例', day)
       await engine.writeFile(path, '## 待办\n- [ ] 历史\n## 记录\n旧日志\n## 反思\n')
       await engine.addTask('示例', '新增', day)
@@ -848,6 +849,116 @@ describe('Life Wiki data preservation', () => {
       const snap = await engine.getSnapshot(day)
       assert.ok(snap.projects.some((p) => p.name === 'AI-Native'))
       assert.ok(!snap.projects.some((p) => p.name === 'ai-native'))
+    })
+  })
+})
+
+describe('Life Wiki reliability fixes', () => {
+  const day = '2026-11-26'
+  const week = '2026-W48'
+  const now = () => new Date(2026, 10, 26, 12)
+
+  it('changes only the review status, including decimals, custom headings and nested lists', () => {
+    const raw = [
+      '---', 'status: draft', 'author: me', '---', '', '## 本周进展', '', '### 课程',
+      '  - 复盘', '    - 补充说明', '', '## 问题与反思', '', '3.5 小时用在改作业',
+      '', '## 下周重点', '', '1. 带课', '',
+    ].join('\r\n')
+    const draft = parseReviewSections(raw)
+    assert.deepEqual(draft.reflections, ['3.5 小时用在改作业'])
+    assert.equal(applyReviewSections(raw, { ...draft, status: 'final' }), raw.replace('status: draft', 'status: final'))
+    const edited = applyReviewSections(raw, { ...draft, nextWeekItems: ['备课'] })
+    assert.equal(edited, raw.replace('1. 带课', '1. 备课'))
+  })
+
+  it('keeps the inbox item when a stale window targets an archived or renamed project', async () => {
+    await withTempDir(async (dir) => {
+      const engine = createLifeWikiEngine(dir, { now })
+      await engine.createProject({ name: '课程', area: '工作' })
+      await engine.addInboxItem('联系家长')
+      const item = (await engine.getSnapshot()).inbox.items[0]!
+      await engine.archiveProject('课程', 'done')
+      await assert.rejects(engine.inboxToTask(item.lineIndex, '课程', day), { statusCode: 409 })
+      assert.deepEqual((await engine.getSnapshot()).inbox.items, [item])
+      await engine.restoreProject('课程')
+      await engine.renameProject('课程', '课程二')
+      await assert.rejects(engine.addTask('课程', '旧页面', day), { statusCode: 409 })
+      await assert.rejects(engine.generateWeeklyReviewDraft('课程', week), { statusCode: 409 })
+      await engine.renameProject('课程二', '课程')
+      await engine.inboxToTask(item.lineIndex, '课程', day)
+      const snapshot = await engine.getSnapshot()
+      assert.equal(snapshot.inbox.items.length, 0)
+      assert.equal(snapshot.today.groups[0]!.tasks.length, 1)
+    })
+  })
+
+  it('keeps both standalone and illustrated diary sources visible after photos and appends', async () => {
+    await withTempDir(async (dir) => {
+      const engine = createLifeWikiEngine(dir, { now })
+      const standalone = await engine.appendDiary('早上的内容', day, '08:00')
+      const original = (await engine.readFile(standalone)).content
+      const folder = join(dir, 'raw/me/diary', day)
+      await mkdir(folder)
+      await writeFile(join(folder, 'photo.jpg'), 'photo')
+      const before = (await engine.getSnapshot()).today.diary
+      assert.equal(before.content, original)
+      assert.equal(before.relPath, standalone)
+      assert.equal(before.images.length, 1)
+      const illustrated = await engine.appendDiary('下午的内容', day, '14:00')
+      const snap = await engine.getSnapshot()
+      const entry = snap.today.diary
+      assert.equal(snap.diaries.length, 1)
+      assert.equal(entry.entryCount, 2)
+      assert.match(entry.content, /早上的内容[\s\S]*下午的内容/)
+      assert.deepEqual(entry.parts?.map((p) => p.relPath), [standalone, illustrated])
+      assert.equal((await engine.readFile(standalone)).content, original)
+      assert.deepEqual(snap.reviewCenter.weekDiaries, [entry])
+      assert.deepEqual((await engine.getSnapshot()).today.diary, entry)
+    })
+  })
+
+  it('round-trips archive links, encoded paths and sources without changing external links or siblings', async () => {
+    await withTempDir(async (dir) => {
+      const engine = createLifeWikiEngine(dir, { now })
+      const name = '课程 A'
+      const encoded = encodeURIComponent(name)
+      const home = await engine.createProject({ name, area: '工作' })
+      const page = await engine.createWikiPage('笔记', [
+        '[主页](../projects/课程 A/课程 A.md#目标)',
+        '[资料](../projects/' + encoded + '/02_resources/resources.md)',
+        '[其他](../projects/课程 AB/课程 AB.md)',
+        '[外部](https://example.org/projects/课程 A/doc.md)',
+      ].join('\n'), [home])
+      const original = (await engine.readFile(page)).content
+      await engine.archiveProject(name, 'done')
+      const archived = (await engine.readFile(page)).content
+      assert.ok(archived.includes('  - projects/99_archives/课程 A/课程 A.md'))
+      assert.ok(archived.includes('../projects/99_archives/课程 A/课程 A.md#目标'))
+      assert.ok(archived.includes('../projects/99_archives/' + encoded + '/02_resources/resources.md'))
+      assert.ok(archived.includes('../projects/课程 AB/课程 AB.md'))
+      assert.ok(archived.includes('https://example.org/projects/课程 A/doc.md'))
+      await engine.restoreProject(name)
+      assert.equal((await engine.readFile(page)).content, original)
+      assert.match((await engine.readFile(home)).content, /status: doing/)
+    })
+  })
+
+  it('offers generation for an untouched first-week review and protects user edits', async () => {
+    await withTempDir(async (dir) => {
+      const engine = createLifeWikiEngine(dir, { now })
+      await engine.createProject({ name: '课程', area: '工作' })
+      await engine.addTask('课程', '备课（35 min）', day)
+      const before = await engine.getSnapshot()
+      assert.equal(before.projects[0]!.reviewFiles[0]!.isPlaceholder, true)
+      assert.equal(before.reviewCenter.projectMetrics[0]!.review?.isPlaceholder, true)
+      const path = await engine.generateWeeklyReviewDraft('课程', week)
+      assert.match((await engine.readFile(path)).content, /备课[\s\S]*本周投入：35 分钟/)
+      assert.equal((await engine.getSnapshot()).projects[0]!.reviewFiles[0]!.isPlaceholder, false)
+      const custom = '---\nstatus: draft\n---\n\n## 本周进展\n\n本周投入：0 小时\n\n## 问题与反思\n\n自己写的\n\n## 下周重点\n'
+      await engine.writeFile(path, custom)
+      assert.equal((await engine.getSnapshot()).reviewCenter.projectMetrics[0]!.review?.isPlaceholder, false)
+      await engine.generateWeeklyReviewDraft('课程', week)
+      assert.equal((await engine.readFile(path)).content, custom)
     })
   })
 })

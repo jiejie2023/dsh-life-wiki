@@ -262,11 +262,14 @@ export function createHttpHandler(
           case '/project/restore': return { relPath: await eng.restoreProject(str(body.projectName)) }
           case '/project/rename': return eng.renameProject(str(body.projectName), str(body.newName))
           case '/project/meta':
+            if (typeof body.goal === 'string' && typeof body.expectedGoal !== 'string') {
+              throw Object.assign(new Error('缺少项目目标原值，请刷新后再保存'), { statusCode: 409 })
+            }
             await eng.updateProjectMeta(str(body.projectName), {
               status: optStr(body.status) as ProjectStatus | undefined,
               area: optStr(body.area), created: optStr(body.created), deadline: optStr(body.deadline),
               timeframe: optStr(body.timeframe), goal: optStr(body.goal),
-            })
+            }, optStr(body.expectedGoal))
             return { updated: true }
           case '/project/plan/toggle': await eng.togglePlanItem(str(body.projectName), Number(body.lineIndex)); return { updated: true }
           case '/project/plan/add': await eng.addPlanItem(str(body.projectName), str(body.text)); return { updated: true }

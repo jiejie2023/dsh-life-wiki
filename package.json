@@ -1,6 +1,6 @@
 {
   "name": "dsh-life-wiki",
-  "version": "0.1.1-rc.1",
+  "version": "0.1.1-rc.2",
   "description": "Life Wiki（人生知识库）— 本地优先的 Markdown 个人项目、日记、复盘与知识库 DSH 插件",
   "license": "MIT",
   "repository": {
@@ -14,7 +14,7 @@
   "type": "module",
   "engines": {
     "node": ">=22.0.0",
-    "dsh": ">=0.2.0-0 <0.3.0-0"
+    "dsh": ">=0.2.0-0 <0.4.0-0"
   },
   "main": "lib/index.js",
   "exports": {
