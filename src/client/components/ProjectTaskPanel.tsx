@@ -33,7 +33,7 @@ const cleanBullet = (line: string) => line.replace(/^\s*[-*•·]+\s+/, '').trim
 
 export interface ProjectTaskPanelProps {
   group: ProjectTaskGroup; title?: string; headerLeft?: React.ReactNode
-  readOnly?: boolean; isToday?: boolean; autoFocusAdd?: boolean
+  collapseCompleted?: boolean; readOnly?: boolean; isToday?: boolean; autoFocusAdd?: boolean
   onToggleTask: (group: ProjectTaskGroup, lineIndex: number, minutes?: number) => void
   onSetMinutes: (group: ProjectTaskGroup, lineIndex: number, minutes: number | null) => void
   onSetPriority: (group: ProjectTaskGroup, lineIndex: number, priority: TaskPriority) => void
@@ -79,7 +79,7 @@ function NoteList({ items, kind, fileRelPath, readOnly, value, setValue, onCommi
 }
 
 export function ProjectTaskPanel({
-  group, title, headerLeft, readOnly = false, isToday = false, autoFocusAdd = false,
+  group, title, headerLeft, collapseCompleted = false, readOnly = false, isToday = false, autoFocusAdd = false,
   onToggleTask, onSetMinutes, onSetPriority, onUpdateTaskText, onDeleteTask,
   onToggleRecurring, onMaterializeRecurring, onCarryOver, onAddTask, onSelectStatus, onAppendNote, onOpenFile,
 }: ProjectTaskPanelProps) {
@@ -203,6 +203,8 @@ export function ProjectTaskPanel({
     return sortTasks([...real, ...virt]) as RenderEntry[]
   }, [group.tasks, group.recurringTasks, group.projectName, isToday, readOnly, realKeys, skippedSet])
 
+  const [showCompleted, setShowCompleted] = useState(!collapseCompleted)
+  const completedCount = sortedEntries.filter((entry) => entry.checked).length
   const hasLeftHeader = Boolean(title || headerLeft)
   const modeTabsEl = (
     <div className="lw-mode-tabs" role="tablist" style={hasLeftHeader ? undefined : { marginRight: 0, marginLeft: -8 }}>
@@ -267,6 +269,7 @@ export function ProjectTaskPanel({
           )}
 
           {sortedEntries.map((entry) => {
+            if (entry.checked && !showCompleted) return null
             const rowKey = `${group.fileRelPath}:${entry.key}`, durOpen = durationOpenKey === rowKey, prioOpen = prioOpenKey === rowKey
             const isEditing = editingKey === rowKey && !readOnly, taskPrio = normalizePriority(entry.priority)
             const displayText = cleanTaskDisplayText(entry.text, entry.minutes !== null)
@@ -363,6 +366,13 @@ export function ProjectTaskPanel({
               </div>
             )
           })}
+
+          {collapseCompleted && completedCount > 0 && (
+            <button type="button" className="lw-btn lw-btn-sm lw-btn-ghost" aria-expanded={showCompleted}
+              style={{ color: 'var(--lw-text-3)', alignSelf: 'flex-start' }} onClick={() => setShowCompleted((v) => !v)}>
+              {showCompleted ? '收起已完成' : '查看已完成'} · {completedCount}
+            </button>
+          )}
 
           {!readOnly && (
             <form ref={addFormRef} className="lw-item-row" style={{ alignItems: 'center', paddingTop: 6, paddingBottom: 6 }}

@@ -1,0 +1,73 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Verify version matches git tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          node -e "
+            const fs = require('node:fs');
+            const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+            const expected = process.env.TAG.replace(/^v/, '');
+            if (pkg.version !== expected) {
+              console.error('Version mismatch:', pkg.version, '!==', expected);
+              process.exit(1);
+            }
+          "
+
+      - name: Typecheck, build, and test
+        run: npm run test:all
+
+      - name: Pack release tarball
+        id: pack
+        run: |
+          TARBALL="$(npm pack --silent | tail -n 1)"
+          VERSION="$(node -p "require('./package.json').version")"
+          PRERELEASE="false"
+          if [[ "$VERSION" == *-* ]]; then PRERELEASE="true"; fi
+          echo "tarball=$TARBALL" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
+          sha256sum "$TARBALL"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.pack.outputs.tag }}
+          TARBALL: ${{ steps.pack.outputs.tarball }}
+          PRERELEASE: ${{ steps.pack.outputs.prerelease }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$TARBALL" --clobber
+          else
+            ARGS=("$TAG" "$TARBALL" "--title" "$TAG" "--generate-notes")
+            if [[ "$PRERELEASE" == "true" ]]; then ARGS+=("--prerelease"); fi
+            if [[ "${{ github.event_name }}" == "push" ]]; then ARGS+=("--verify-tag"); fi
+            gh release create "${ARGS[@]}"
+          fi

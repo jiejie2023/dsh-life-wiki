@@ -1,3 +1,4 @@
+import { diarySummary } from '../shared/diaryTimeline.ts'
 import { randomUUID } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { access, mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
@@ -244,14 +245,9 @@ const sortFolderFiles = (files: RawEntryFile[]) => [...files].sort((a, b) =>
   a.group.localeCompare(b.group, 'zh-CN') || a.name.localeCompare(b.name, 'zh-CN'))
 
 function summarizeDiary(date: string, relPath: string, isFolder: boolean, content: string, images: string[]): DiaryEntrySummary {
-  const fm = parseFrontmatter(content)
-  const body = fm.lines.slice(fm.bodyStartLine)
-  const times = body.filter((l) => /^##\s+\d{1,2}:\d{2}/.test(l.trim()))
-  const plain = body.map((l) => l.trim()).filter((l) => l.length > 0 && !l.startsWith('## ') && !l.startsWith('!['))
   return {
-    date, month: date.slice(0, 7), exists: true, relPath, isFolder,
-    preview: plain.slice(-2).join(' ').slice(0, 160), content,
-    entryCount: times.length || (plain.length > 0 ? 1 : 0), images,
+    date, month: date.slice(0, 7), exists: true, relPath, isFolder, content, images,
+    ...diarySummary({ date, relPath, content }),
   }
 }
 
@@ -315,10 +311,9 @@ async function scanAllDiaries(rootDir: string, cache: VaultCache): Promise<Diary
       continue
     }
     const content = single.content.trimEnd() + '\n\n' + folderBody
-    const merged = summarizeDiary(item.date, folder.relPath, true, content, folder.images)
-    merged.entryCount = single.entryCount + folder.entryCount
-    merged.parts = [single, folder].map(({ relPath, content }) => ({ relPath, content }))
-    byDate.set(item.date, merged)
+    const parts = [single, folder].map(({ relPath, content }) => ({ relPath, content }))
+    const { preview, previewPath } = diarySummary({ ...folder, parts })
+    byDate.set(item.date, { ...folder, parts, content, preview, previewPath, entryCount: single.entryCount + folder.entryCount })
   }
   return [...byDate.values()].sort((a, b) => b.date.localeCompare(a.date))
 }
@@ -1134,6 +1129,7 @@ export function createLifeWikiEngine(rootDirInput: string, options: LifeWikiEngi
     async appendDiary(text, dateStr, timeStr) {
       const v = text.trim()
       if (!v) throw new Error('日记内容不能为空')
+      if (timeStr !== undefined && !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(timeStr)) throw new Error('时间应为 HH:mm')
       const cur = now(), date = dateStr ?? formatLocalDate(cur), time = timeStr ?? formatLocalTime(cur)
       const isDir = (await stat(join(rootDir, 'raw', 'me', 'diary', date)).catch(() => null))?.isDirectory()
       let relPath = `raw/me/diary/${date}.md`

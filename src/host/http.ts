@@ -7,6 +7,7 @@ import { createLifeWikiEngine, sanitizeSegment, type LifeWikiEngine, type LineGu
 import { normalizePriority } from '../shared/taskFormat.ts'
 import type { DirectoryBrowseResult, ProjectStatus, ReviewStatus, TaskFileStatus } from '../shared/types.ts'
 import type { SettingsStore } from './settings.ts'
+import { createPluginUpdater, type PluginUpdater } from './updater.ts'
 
 const CLIENT_MARKER_HEADER = 'x-life-wiki'
 const MAX_BODY_BYTES = 2 * 1024 * 1024
@@ -17,6 +18,7 @@ const ROW_ROUTES = new Set([
 
 export interface HttpHandlerDeps {
   settings: SettingsStore
+  updater?: PluginUpdater
   getTrustedHosts?: () => string[]
   now?: () => Date
 }
@@ -111,6 +113,7 @@ const str = (v: unknown) => String(v ?? '')
 export function createHttpHandler(
   deps: HttpHandlerDeps,
 ): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
+  const updater = deps.updater ?? createPluginUpdater({ now: deps.now })
   let mutationQueue: Promise<unknown> = Promise.resolve()
   const enqueueMutation = <T>(fn: () => Promise<T>): Promise<T> => {
     const next = mutationQueue.then(fn, fn)
@@ -154,8 +157,14 @@ export function createHttpHandler(
       }
 
       if (req.method === 'GET') {
-        if (expectedRoot && sub !== '/settings' && !sub.startsWith('/fs/')) assertVault()
+        if (expectedRoot && sub !== '/settings' && !sub.startsWith('/fs/') && !sub.startsWith('/update/')) assertVault()
         if (sub === '/settings') return sendJson(res, 200, { ok: true, data: deps.settings.get() })
+        if (sub === '/update/check') {
+          const force = url.searchParams.get('force') === '1'
+          const preRaw = url.searchParams.get('prerelease')
+          const includePrerelease = preRaw === '1' ? true : preRaw === '0' ? false : undefined
+          return sendJson(res, 200, { ok: true, data: await updater.checkUpdate({ force, includePrerelease }) })
+        }
         if (sub === '/fs/inspect') {
           const target = url.searchParams.get('path') ?? ''
           if (!target.trim()) return sendJson(res, 400, { ok: false, error: '路径不能为空' })
@@ -208,6 +217,11 @@ export function createHttpHandler(
           return { settings: await deps.settings.setDataDir(dir) }
         }
         if (sub === '/vault/disconnect') return { settings: await deps.settings.setDataDir(null) }
+        if (sub === '/update/apply') {
+          const tagName = optStr(body.tagName)?.trim() || undefined
+          const includePrerelease = typeof body.includePrerelease === 'boolean' ? body.includePrerelease : undefined
+          return updater.applyUpdate({ tagName, includePrerelease })
+        }
 
         assertVault()
         let lineGuard: LineGuard | undefined

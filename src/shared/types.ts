@@ -77,6 +77,7 @@ export interface DiaryEntrySummary {
   isFolder: boolean
   parts?: Array<{ relPath: string; content: string }>
   preview: string
+  previewPath?: string
   content: string
   entryCount: number
   images: string[]
@@ -239,5 +240,43 @@ export interface VaultSettings {
 export interface CommitResult {
   committed: boolean
   hash?: string
+  summary: string
+}
+
+export type PluginInstallMode = 'package' | 'linked' | 'unknown'
+
+export interface PluginUpdateInfo {
+  packageName: string
+  currentVersion: string
+  repository: string
+  installMode: PluginInstallMode
+  canAutoUpdate: boolean
+  bundleRegistered: boolean | null
+  includePrerelease: boolean
+  latestVersion: string | null
+  tagName: string | null
+  releaseName: string | null
+  releaseUrl: string | null
+  releaseNotes: string | null
+  publishedAt: string | null
+  prerelease: boolean
+  assetName: string | null
+  assetUrl: string | null
+  assetSize: number | null
+  assetDigest: string | null
+  updateAvailable: boolean
+  pendingRestartVersion: string | null
+  checkedAt: string
+  checkError: string | null
+}
+
+export interface PluginUpdateApplyResult {
+  updated: boolean
+  previousVersion: string
+  installedVersion: string
+  tagName: string
+  assetUrl: string
+  releaseUrl: string
+  restartRequired: boolean
   summary: string
 }

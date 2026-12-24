@@ -1,15 +1,19 @@
 import React, { useState } from 'react'
-import type { BoardSnapshot, VaultSettings } from '../../shared/types.ts'
+import type { BoardSnapshot, PluginUpdateInfo, VaultSettings } from '../../shared/types.ts'
 import type { RunActionFn } from '../App.tsx'
 import { api } from '../api.ts'
 import { Modal } from '../ui.tsx'
 
 interface SettingsModalProps {
-  settings: VaultSettings; snapshot: BoardSnapshot; onClose: () => void
-  onSwitchVault: () => void; onOpenFile: (relPath: string) => void; onRunAction: RunActionFn
+  settings: VaultSettings; snapshot: BoardSnapshot
+  updateInfo?: PluginUpdateInfo | null; checkingUpdate?: boolean
+  onClose: () => void; onSwitchVault: () => void; onOpenFile: (relPath: string) => void
+  onOpenUpdate?: () => void; onCheckUpdate?: () => void; onRunAction: RunActionFn
 }
 
-export function SettingsModal({ settings, snapshot, onClose, onSwitchVault, onOpenFile, onRunAction }: SettingsModalProps) {
+export function SettingsModal({
+  settings, snapshot, updateInfo, checkingUpdate, onClose, onSwitchVault, onOpenFile, onOpenUpdate, onCheckUpdate, onRunAction,
+}: SettingsModalProps) {
   const [areas, setAreas] = useState<string[]>(snapshot.areas)
   const [newArea, setNewArea] = useState('')
   const [cleanupMessage, setCleanupMessage] = useState('')
@@ -85,6 +89,50 @@ export function SettingsModal({ settings, snapshot, onClose, onSwitchVault, onOp
               <button type="button" className="lw-btn lw-btn-sm lw-btn-primary" onClick={() => void onRunAction(() => api.updateAreas(areas), { toast: '已保存' })}>保存领域</button>
             </div>
           )}
+        </div>
+
+        <div className="lw-divider" />
+        <div className="lw-between" style={{ gap: 10 }}>
+          <div className="lw-stack" style={{ gap: 2 }}>
+            <div className="lw-row" style={{ gap: 6 }}>
+              <span className="lw-field-label" style={{ margin: 0 }}>插件版本</span>
+              {updateInfo && (
+                <span className="lw-mono" style={{ fontSize: 12.5, color: 'var(--lw-text)' }}>v{updateInfo.currentVersion}</span>
+              )}
+              {updateInfo && (
+                <span className="lw-tag">{updateInfo.installMode === 'package' ? '正式包' : updateInfo.installMode === 'linked' ? '开发软链' : '未识别'}</span>
+              )}
+            </div>
+            <span className="lw-muted" style={{ fontSize: 12 }}>
+              {checkingUpdate
+                ? '正在检查 GitHub Releases…'
+                : updateInfo?.pendingRestartVersion
+                  ? `已更新至 v${updateInfo.pendingRestartVersion}，重启 DSH 后生效`
+                  : updateInfo?.checkError
+                    ? updateInfo.checkError
+                    : updateInfo?.updateAvailable && updateInfo.latestVersion
+                      ? `发现新版本 v${updateInfo.latestVersion}`
+                      : updateInfo
+                        ? '当前已是最新版本'
+                        : '可从 GitHub Releases 检查更新'}
+            </span>
+          </div>
+          <div className="lw-row" style={{ gap: 6 }}>
+            {onCheckUpdate && (
+              <button type="button" className="lw-btn lw-btn-sm lw-btn-ghost" disabled={checkingUpdate} onClick={onCheckUpdate}>
+                {checkingUpdate ? '检查中…' : '检查更新'}
+              </button>
+            )}
+            {onOpenUpdate && (
+              <button
+                type="button"
+                className={`lw-btn lw-btn-sm ${updateInfo?.updateAvailable && !updateInfo.pendingRestartVersion ? 'lw-btn-primary' : ''}`}
+                onClick={onOpenUpdate}
+              >
+                {updateInfo?.pendingRestartVersion ? '查看' : updateInfo?.updateAvailable ? '更新' : '详情'}
+              </button>
+            )}
+          </div>
         </div>
       </div>
     </Modal>

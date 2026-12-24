@@ -316,6 +316,15 @@ const CSS = `
 .lw-dir-row:hover { background: var(--lw-hover); }
 .lw-toast { position: absolute; bottom: 20px; right: 22px; z-index: 120; padding: 8px 14px; border-radius: 8px; background: var(--lw-text); color: var(--lw-bg); font-size: 13px; box-shadow: var(--lw-shadow-lg); animation: lwScaleIn 0.16s var(--lw-ease); }
 .lw-toast-err { background: var(--lw-danger); color: #ffffff; }
+.lw-update-pill { appearance: none; border: 1px solid transparent; background: var(--lw-accent-soft); color: var(--lw-accent-text); height: 26px; padding: 0 9px; border-radius: 999px; display: inline-flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap; transition: background 0.14s, border-color 0.14s; }
+.lw-update-pill:hover { background: var(--lw-hover-strong); }
+.lw-update-pill.ready { background: var(--lw-success-soft); color: var(--lw-success); }
+.lw-update-meta-box { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border-radius: 9px; background: var(--lw-subtle); border: 1px solid var(--lw-border); }
+.lw-update-banner { font-size: 13px; line-height: 1.55; padding: 9px 12px; border-radius: 8px; }
+.lw-update-banner-ok { background: var(--lw-success-soft); color: var(--lw-success); }
+.lw-update-banner-warn { background: var(--lw-warn-soft); color: var(--lw-warn); }
+.lw-update-banner-err { background: var(--lw-danger-soft); color: var(--lw-danger); }
+.lw-release-notes { max-height: 210px; overflow-y: auto; padding: 10px 12px; border-radius: 8px; background: var(--lw-subtle); border: 1px solid var(--lw-border); font-size: 12.5px; line-height: 1.65; color: var(--lw-text-2); white-space: pre-wrap; word-break: break-word; }
 `
 
 export function ensureStyles(): void {

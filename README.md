@@ -50,14 +50,23 @@
 
 ## 安装到 DSH Desktop
 
-### 方式 1：直接安装 Release 安装包（推荐）
+### 方式 1：直接安装 GitHub Release 正式包（推荐，支持页内检测更新）
 
-1. 从 [GitHub Releases](https://github.com/jiejie2023/dsh-life-wiki/releases) 下载最新的 `dsh-life-wiki-<version>.tgz`。
-2. 打开 DSH Desktop → **插件 → 添加插件**，输入本地包路径，例如：
+1. 在 DSH Desktop → **插件 → 添加插件** 中直接输入 GitHub Release 安装包地址（也可从 [GitHub Releases](https://github.com/jiejie2023/dsh-life-wiki/releases) 下载 `.tgz` 后用 `file:` 安装）：
    ```text
-   file:/path/to/dsh-life-wiki-0.1.1-rc.3.tgz
+   https://github.com/jiejie2023/dsh-life-wiki/releases/download/v<version>/dsh-life-wiki-<version>.tgz
    ```
-3. 重启或刷新 DSH 后，点击左侧栏 **Life Wiki**，新建或打开本地目录即可使用。
+2. 重启或刷新 DSH 后，点击左侧栏 **Life Wiki**，新建或打开本地目录即可使用。
+3. 后续有新版本发布到 GitHub Releases 时，顶栏右上角会自动出现更新提示按钮，**设置 → 插件版本** 中也可随时手动检查并一键更新（校验包名、版本与 SHA-256，更新后从系统托盘彻底退出并重启 DSH 生效）。
+
+### 发布新版本（维护者）
+
+仓库内置 `.github/workflows/release.yml`。更新 `package.json` 版本号并提交后，推送对应 `v*` 标签即可自动运行 `test:all`、`npm pack` 并发布 Release 资产：
+
+```bash
+git tag v0.1.2
+git push origin main --tags
+```
 
 ### 方式 2：从源码构建 / 本地热开发
 
@@ -71,7 +80,7 @@ npm run test:all
 npm pack
 ```
 
-- 打包安装：在 DSH 添加 `file:/path/to/dsh-life-wiki/dsh-life-wiki-0.1.1-rc.3.tgz`。
+- 打包安装：在 DSH 添加 `file:/path/to/dsh-life-wiki/dsh-life-wiki-0.1.1.tgz`。
 - 本地联动开发：在 DSH 添加 `link:/path/to/dsh-life-wiki`，修改前端后运行 `npm run build` 即可热重载（修改后端 `src/host` 或 `src/core` 后需从系统托盘彻底退出并重开 DSH）。
 
 ## DSH Desktop 运行时测试

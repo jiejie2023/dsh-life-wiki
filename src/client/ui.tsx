@@ -1,3 +1,4 @@
+import { recordProgress } from './todayOrder.ts'
 import React, { useEffect, useRef, useState } from 'react'
 import { applyOptimisticTaskTextEdit, priorityToLabel, stripTaskFromDate, taskMatchKey } from '../shared/taskFormat.ts'
 import type { CarryOverTaskItem, ProjectTaskGroup, RecurringTaskItem, ReviewStatus, TaskFileStatus, TaskPriority } from '../shared/types.ts'
@@ -39,7 +40,7 @@ export function useDismiss(
 
 /** Shared optimistic task-group mutation handlers (used by both TodayView and ProjectsView). */
 export function useTaskGroupActions(
-  date: string,
+  root: string, date: string,
   dispatch: (
     projectName: string,
     fileRelPath: string,
@@ -48,18 +49,24 @@ export function useTaskGroupActions(
     toast?: string,
   ) => Promise<boolean>,
 ) {
+  const progress: typeof dispatch = (name, path, action, patch, toast) =>
+    dispatch(name, path, async () => {
+      const result = await action()
+      recordProgress(root, date, name)
+      return result
+    }, patch, toast)
   const rawOf = (g: ProjectTaskGroup, lineIndex: number) => g.tasks.find((t) => t.lineIndex === lineIndex)?.rawLine ?? ''
   const sumMin = (tasks: ProjectTaskGroup['tasks']) => tasks.reduce((s, t) => s + (t.minutes ?? 0), 0)
 
   return {
     onToggleTask: (g: ProjectTaskGroup, idx: number, minutes?: number) => {
-      void dispatch(g.projectName, g.fileRelPath, () => api.toggleTask(g.fileRelPath, idx, rawOf(g, idx), minutes), (cur) => {
+      void progress(g.projectName, g.fileRelPath, () => api.toggleTask(g.fileRelPath, idx, rawOf(g, idx), minutes), (cur) => {
         const tasks = cur.tasks.map((t) => t.lineIndex === idx ? { ...t, checked: !t.checked, minutes: !t.checked ? (minutes ?? t.minutes) : t.minutes } : t)
         return { ...cur, tasks, totalMinutes: sumMin(tasks) }
       })
     },
     onSetMinutes: (g: ProjectTaskGroup, idx: number, minutes: number | null) => {
-      void dispatch(g.projectName, g.fileRelPath, () => api.setTaskMinutes(g.fileRelPath, idx, rawOf(g, idx), minutes), (cur) => {
+      void progress(g.projectName, g.fileRelPath, () => api.setTaskMinutes(g.fileRelPath, idx, rawOf(g, idx), minutes), (cur) => {
         const tasks = cur.tasks.map((t) => (t.lineIndex === idx ? { ...t, minutes } : t))
         return { ...cur, tasks, totalMinutes: sumMin(tasks) }
       })
@@ -93,7 +100,7 @@ export function useTaskGroupActions(
     },
     onMaterializeRecurring: (g: ProjectTaskGroup, item: RecurringTaskItem, opts: { checked?: boolean; minutes?: number | null; nextText?: string }) => {
       const targetText = opts.nextText?.trim() || item.text, key = taskMatchKey(targetText)
-      void dispatch(g.projectName, g.fileRelPath, () => api.materializeRecurringTask(g.projectName, targetText, item.priority, date, { originalText: item.text, checked: opts.checked, minutes: opts.minutes }), (cur) => {
+      void progress(g.projectName, g.fileRelPath, () => api.materializeRecurringTask(g.projectName, targetText, item.priority, date, { originalText: item.text, checked: opts.checked, minutes: opts.minutes }), (cur) => {
         const ms = typeof opts.minutes === 'number' && opts.minutes > 0 ? `（${Math.round(opts.minutes)} min）` : ''
         const tasks = cur.tasks.some((t) => taskMatchKey(t.text) === key)
           ? cur.tasks.map((t) => taskMatchKey(t.text) === key ? { ...t, checked: opts.checked ?? t.checked, minutes: opts.minutes !== undefined ? opts.minutes : t.minutes } : t)
@@ -104,7 +111,7 @@ export function useTaskGroupActions(
     onCarryOver: (g: ProjectTaskGroup, items: CarryOverTaskItem[]) => {
       const payload = items.map(({ text, priority, fromLabel, sourceDate, sourceLineIndex }) => ({ text, priority, fromLabel, sourceDate, sourceLineIndex }))
       const brought = new Set(items.map((it) => taskMatchKey(it.text)))
-      void dispatch(g.projectName, g.fileRelPath, () => api.carryOverTasks(g.projectName, date, payload), (cur) => {
+      void progress(g.projectName, g.fileRelPath, () => api.carryOverTasks(g.projectName, date, payload), (cur) => {
         const existing = new Set(cur.tasks.map((t) => taskMatchKey(t.text)))
         const add = items.filter((it) => !existing.has(taskMatchKey(it.text))).map((it, i) => ({
           lineIndex: Date.now() + i, checked: false, text: `[${priorityToLabel(it.priority)}] ${it.text}（来自 ${it.fromLabel}）`,
@@ -114,7 +121,7 @@ export function useTaskGroupActions(
       }, items.length > 1 ? `已移入 ${items.length} 项到今日` : '已移入今日')
     },
     onAddTask: (projectName: string, text: string, priority: TaskPriority) =>
-      dispatch(projectName, `projects/${projectName}/01_tasks/${date}.md`, () => api.addTask(projectName, text, date, priority), (cur) => ({
+      progress(projectName, `projects/${projectName}/01_tasks/${date}.md`, () => api.addTask(projectName, text, date, priority), (cur) => ({
         ...cur, exists: true, status: cur.status ?? 'doing',
         tasks: [...cur.tasks, { lineIndex: Date.now(), checked: false, text: `[${priorityToLabel(priority)}] ${text}`, priority, minutes: null, fromDate: null, rawLine: `- [ ] [${priorityToLabel(priority)}] ${text}` }],
       })),
@@ -123,7 +130,7 @@ export function useTaskGroupActions(
       void dispatch(g.projectName, g.fileRelPath, () => api.updateTaskStatus(g.fileRelPath, next), (cur) => ({ ...cur, status: next }))
     },
     onAppendNote: (g: ProjectTaskGroup, section: 'log' | 'reflection', text: string) =>
-      dispatch(g.projectName, g.fileRelPath, async () => {
+      progress(g.projectName, g.fileRelPath, async () => {
         const rel = g.exists ? g.fileRelPath : (await api.createTaskFile(g.projectName, date)).relPath
         await api.appendTaskEntry(rel, section, text)
       }, (cur) => section === 'log' ? { ...cur, exists: true, logs: [...cur.logs, text] } : { ...cur, exists: true, reflections: [...cur.reflections, text] }),

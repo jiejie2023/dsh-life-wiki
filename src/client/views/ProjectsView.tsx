@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react'
+import React, { useLayoutEffect, useEffect, useMemo, useRef, useState } from 'react'
 import { formatLocalDate, formatMonthLabel, formatPillDate, formatShortDate } from '../../shared/dateUtils.ts'
 import type { BoardSnapshot, IdeaSummary, ProjectCard, ProjectStatus, ProjectTaskGroup } from '../../shared/types.ts'
 import type { RunActionFn } from '../App.tsx'
@@ -95,6 +95,20 @@ export function ProjectsView({ snapshot, resetSignal = 0, onOpenFile, onRunActio
     : null
   const activeIdea = selectedIdeaName ? (snapshot.ideas.find((i) => i.name === selectedIdeaName) ?? null) : null
 
+  const listRef = useRef<HTMLDivElement>(null)
+  const listPosition = useRef<{ main: HTMLElement; top: number } | null>(null)
+  const rememberList = () => {
+    const main = listRef.current?.closest('main')
+    if (main) listPosition.current = { main, top: main.scrollTop }
+  }
+  const inDetail = Boolean(activeIdea || activeDetail)
+  useLayoutEffect(() => {
+    const saved = listPosition.current
+    if (!saved) return
+    saved.main.scrollTop = inDetail ? 0 : saved.top
+    if (!inDetail) listPosition.current = null
+  }, [inDetail])
+
   const displayedGoal = goalDraft?.text ?? activeDetail?.goal ?? ''
   useEffect(() => { if (goalRef.current) { goalRef.current.style.height = 'auto'; goalRef.current.style.height = `${goalRef.current.scrollHeight}px` } }, [displayedGoal, activeDetail?.name])
 
@@ -150,7 +164,7 @@ export function ProjectsView({ snapshot, resetSignal = 0, onOpenFile, onRunActio
     setStatusMenuOpen(false); setAreaMenuOpen(false); setEditingDateField(null)
   }
 
-  const taskHandlers = useTaskGroupActions(selectedTaskDate, (projectName, _rel, action, patchGroup, toast) => {
+  const taskHandlers = useTaskGroupActions(snapshot.vaultRoot, selectedTaskDate, (projectName, _rel, action, patchGroup, toast) => {
     const isTodayDate = selectedTaskDate === snapshot.date
     if (!isTodayDate && activeDetail) {
       setHistoricalTask((prev) => {
@@ -518,7 +532,7 @@ export function ProjectsView({ snapshot, resetSignal = 0, onOpenFile, onRunActio
   }
 
   return (
-    <div className="lw-canvas">
+    <div ref={listRef} className="lw-canvas">
       <form className="lw-capture" onSubmit={(e) => void handleQuickIdea(e)}>
         <input className="lw-inline-input" style={{ padding: '2px 0' }} value={quickIdeaText} onChange={(e) => setQuickIdeaText(e.target.value)} placeholder="记一个新想法…" />
         {quickIdeaText.trim()
@@ -551,7 +565,7 @@ export function ProjectsView({ snapshot, resetSignal = 0, onOpenFile, onRunActio
         snapshot.ideas.length === 0 ? <div className="lw-empty">暂无待立项的想法</div> : (
           <div className="lw-list">
             {snapshot.ideas.map((idea) => (
-              <div key={idea.relPath} className="lw-project-row" onClick={() => setSelectedIdeaName(idea.name)}>
+              <div key={idea.relPath} className="lw-project-row" onClick={() => { rememberList(); setSelectedIdeaName(idea.name) }}>
                 <div style={{ minWidth: 0, flex: 1 }}>
                   <div className="lw-row" style={{ gap: 9 }}>
                     <span style={{ width: 15, height: 15, borderRadius: '50%', border: '1.5px dashed var(--lw-muted)', flexShrink: 0 }} />
@@ -573,7 +587,7 @@ export function ProjectsView({ snapshot, resetSignal = 0, onOpenFile, onRunActio
             const done = p.plan.filter((i) => i.checked).length, total = p.plan.length
             const overdue = !p.archived && p.status !== 'done' && Boolean(p.deadline) && p.deadline < snapshot.date
             return (
-              <div key={p.homepageRelPath} className="lw-project-row" onClick={() => openProjectDetail(p)}>
+              <div key={p.homepageRelPath} className="lw-project-row" onClick={() => { rememberList(); openProjectDetail(p) }}>
                 <div style={{ minWidth: 0, flex: 1 }}>
                   <div className="lw-row" style={{ gap: 9 }}><IconProjectPie ratio={total > 0 ? done / total : 0} size={16} /><span style={{ fontWeight: 600, fontSize: 14.5 }}>{p.name}</span></div>
                   {(p.nextStep || p.goal) && (

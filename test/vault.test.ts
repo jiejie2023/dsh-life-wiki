@@ -1,3 +1,5 @@
+import { diaryTimeline } from '../src/shared/diaryTimeline.ts'
+import { initialOrder, movePin, recordProgress, stableCards } from '../src/client/todayOrder.ts'
 import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -960,5 +962,77 @@ describe('Life Wiki reliability fixes', () => {
       await engine.generateWeeklyReviewDraft('课程', week)
       assert.equal((await engine.readFile(path)).content, custom)
     })
+  })
+})
+
+describe('Diary reading and stable Today order', () => {
+  const day = '2026-11-24'
+  it('sorts both diary sources, preserves equal times, untimed text, fenced samples and image paths', () => {
+    const parts = [
+      { relPath: 'text.md', content: '# 2026-11-24\n开头\n## 9:05 上午\n早\n```md\n## 23:59\n```\n## 19:30\n晚上' },
+      { relPath: 'photos/日记.md', content: '## 12:00\n![图](photo.jpg)\n## 19:30\n后来\n## 25:00\n无效时间' },
+    ]
+    const entry = { date: day, ...parts[0]!, parts }
+    const list = diaryTimeline(entry)
+    assert.deepEqual(list.map((s) => s.time), [null, '19:30', '19:30', '12:00', '09:05'])
+    assert.equal(list[1]!.body, '晚上')
+    assert.match(list[2]!.body, /25:00/)
+    assert.equal(list[3]!.path, 'photos/日记.md')
+    assert.match(list[4]!.body, /23:59/)
+    assert.deepEqual(diaryTimeline(entry, true).map((s) => s.time), [null, '09:05', '12:00', '19:30', '19:30'])
+  })
+
+  it('keeps latest preview and append-only files when backfilling an earlier time', async () => {
+    await withTempDir(async (dir) => {
+      const eng = createLifeWikiEngine(dir)
+      const original = await eng.appendDiary('晚上', day, '21:00')
+      await mkdir(join(dir, 'raw/me/diary', day))
+      const extra = await eng.appendDiary('早上', day, '08:30')
+      await eng.appendDiary('清晨', day, '06:00')
+      await assert.rejects(eng.appendDiary('无效', day, '24:00'), /HH:mm/)
+      const { diary } = (await eng.getSnapshot(day)).today
+      assert.equal(diary.preview, '晚上')
+      assert.equal(diary.previewPath, original)
+      assert.equal(diary.entryCount, 3)
+      assert.match((await eng.readFile(extra)).content, /早上[\s\S]*清晨/)
+    })
+  })
+
+  it('keeps ranks while working and applies recent activity on re-entry, scoped by date and vault', async () => {
+    const data = new Map<string, string>()
+    const old = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+    Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+      getItem: (key: string) => data.get(key) ?? null,
+      setItem: (key: string, val: string) => data.set(key, val),
+    } })
+    try {
+      await withTempDir(async (dir) => {
+        const eng = createLifeWikiEngine(dir)
+        for (const name of ['高', '低', '完成']) {
+          await eng.createProject({ name, area: '工作', created: day })
+          await eng.addTask(name, '测试', day, name === '高' ? 'high' : 'low')
+        }
+        const { groups } = (await eng.getSnapshot(day)).today
+        const done = groups.find((g) => g.projectName === '完成')!
+        done.tasks[0]!.checked = true
+        const captured = initialOrder(groups, dir, day, true)
+        const names = (order = initialOrder(groups, dir, day, true), pins: string[] = []) =>
+          stableCards([...groups].reverse(), order, pins).map((g) => g.projectName)
+        recordProgress(dir + '2', day, '低')
+        recordProgress(dir, '2026-11-25', '低')
+        assert.deepEqual(names(), ['高', '低', '完成'])
+        recordProgress(dir, day, '低')
+        recordProgress(dir, day, '完成')
+        assert.deepEqual(names(captured), ['高', '低', '完成'])
+        assert.deepEqual(names(), ['低', '高', '完成'])
+        assert.deepEqual(names(captured, movePin(['高', '低'], '低', '高')), ['低', '高', '完成'])
+        done.recurringTasks = [{ text: '未办', priority: 'high' }]
+        assert.equal(names()[0], '完成')
+        assert.equal(names(initialOrder(groups, dir, day, false))[2], '完成')
+      })
+    } finally {
+      if (old) Object.defineProperty(globalThis, 'localStorage', old)
+      else Reflect.deleteProperty(globalThis, 'localStorage')
+    }
   })
 })

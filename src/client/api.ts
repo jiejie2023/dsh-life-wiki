@@ -1,5 +1,6 @@
 import type {
   BoardSnapshot, CommitResult, DirectoryBrowseResult, DirectoryInspection,
+  PluginUpdateApplyResult, PluginUpdateInfo,
   ProjectStatus, ReviewStatus, TaskFileStatus, TaskPriority, VaultSettings,
 } from '../shared/types.ts'
 
@@ -101,4 +102,18 @@ export const api = {
   createWikiPage: (title: string, body: string, sources: string[]) => apiPost<{ relPath: string }>('/wiki/create', { title, body, sources }),
   updateAreas: (areas: string[]) => apiPost<{ areas: string[] }>('/areas/update', { areas }),
   commitSnapshot: (message?: string) => apiPost<CommitResult>('/git/commit', { message }),
+  checkUpdate: (opts?: { force?: boolean; includePrerelease?: boolean }) =>
+    apiGet<PluginUpdateInfo>(
+      '/update/check',
+      {
+        force: opts?.force ? '1' : undefined,
+        prerelease: opts?.includePrerelease === true ? '1' : opts?.includePrerelease === false ? '0' : undefined,
+      },
+      null,
+    ),
+  applyUpdate: (opts?: { tagName?: string; includePrerelease?: boolean }) =>
+    apiPost<PluginUpdateApplyResult>('/update/apply', {
+      tagName: opts?.tagName,
+      includePrerelease: opts?.includePrerelease,
+    }),
 }

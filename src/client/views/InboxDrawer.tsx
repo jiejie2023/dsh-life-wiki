@@ -16,7 +16,7 @@ export function InboxDrawer({ snapshot, selectedDate, onClose, onOpenFile, onRun
   const [targetProject, setTargetProject] = useState(snapshot.projects.find((p) => p.status === 'doing')?.name ?? snapshot.projects[0]?.name ?? '')
   const [showDone, setShowDone] = useState(false)
 
-  const pending = snapshot.inbox.items.filter((i) => !i.checked)
+  const pending = snapshot.inbox.items.filter((i) => !i.checked).reverse()
   const done = snapshot.inbox.items.filter((i) => i.checked)
   const rawOf = (idx: number) => snapshot.inbox.items.find((i) => i.lineIndex === idx)?.rawLine ?? ''
 

@@ -1,3 +1,4 @@
+import { initialOrder, movePin, pinnedProjects, savePins, stableCards } from '../todayOrder.ts'
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { formatLocalDate, formatReadableDate, shiftDate } from '../../shared/dateUtils.ts'
 import type { BoardSnapshot, ProjectTaskGroup } from '../../shared/types.ts'
@@ -8,11 +9,11 @@ import { ProjectTaskPanel } from '../components/ProjectTaskPanel.tsx'
 import { Modal, openDatePicker, useDismiss, useTaskGroupActions } from '../ui.tsx'
 
 interface TodayViewProps {
-  snapshot: BoardSnapshot; selectedDate: string; onDateChange: (nextDate: string) => void
+  orderRevision: number; snapshot: BoardSnapshot; selectedDate: string; onDateChange: (nextDate: string) => void
   onOpenFile: (relPath: string) => void; onJumpToDiary: () => void; onRunAction: RunActionFn
 }
 
-export function TodayView({ snapshot, selectedDate, onDateChange, onOpenFile, onJumpToDiary, onRunAction }: TodayViewProps) {
+export function TodayView({ orderRevision, snapshot, selectedDate, onDateChange, onOpenFile, onJumpToDiary, onRunAction }: TodayViewProps) {
   const [diaryText, setDiaryText] = useState('')
   const [revealedProjects, setRevealedProjects] = useState<Record<string, boolean>>({})
   const [focusProject, setFocusProject] = useState<string | null>(null)
@@ -34,17 +35,31 @@ export function TodayView({ snapshot, selectedDate, onDateChange, onOpenFile, on
 
   const hasTodayWarning = useMemo(() => formatWarnings.some((w) => w.date === selectedDate), [formatWarnings, selectedDate])
 
+  const [pins, setPins] = useState(() => pinnedProjects(snapshot.vaultRoot))
   const { activeGroups, idleGroups } = useMemo(() => {
     const active: ProjectTaskGroup[] = [], idle: ProjectTaskGroup[] = []
     for (const g of groups) {
       const hasContent = g.tasks.length > 0 || g.logs.length > 0 || g.reflections.length > 0 || (g.exists && !g.valid) ||
         (isToday && ((g.recurringTasks?.length ?? 0) > 0 || (g.carryOverTasks?.length ?? 0) > 0))
-      ;(hasContent || revealedProjects[g.projectName] ? active : idle).push(g)
+      ;(hasContent || (isToday && pins.includes(g.projectName)) || revealedProjects[g.projectName] === true ? active : idle).push(g)
     }
     return { activeGroups: active, idleGroups: idle }
-  }, [groups, revealedProjects, isToday])
+  }, [groups, revealedProjects, isToday, pins])
 
-  const taskHandlers = useTaskGroupActions(selectedDate, (projectName, fileRelPath, action, patchGroup, toast) =>
+  const dragged = useRef<string | null>(null)
+  const updatePins = (next: string[]) => { setPins(next); savePins(snapshot.vaultRoot, next) }
+  const captureOrder = () => initialOrder(activeGroups, snapshot.vaultRoot, snapshot.date, isToday)
+  const [order, setOrder] = useState(() => ({ revision: orderRevision, ranks: captureOrder() }))
+  if (order.revision !== orderRevision) setOrder({ revision: orderRevision, ranks: captureOrder() })
+  const added = activeGroups.filter((g) => !order.ranks.has(g.projectName))
+  if (added.length && order.revision === orderRevision) {
+    const ranks = new Map(order.ranks)
+    for (const g of added) ranks.set(g.projectName, ranks.size)
+    setOrder({ revision: orderRevision, ranks })
+  }
+  const cards = stableCards(activeGroups, order.ranks, pins)
+
+  const taskHandlers = useTaskGroupActions(snapshot.vaultRoot, selectedDate, (projectName, fileRelPath, action, patchGroup, toast) =>
     onRunAction(action, {
       toast,
       optimistic: (prev) => ({
@@ -93,13 +108,13 @@ export function TodayView({ snapshot, selectedDate, onDateChange, onOpenFile, on
 
       <div className="lw-stack" style={{ gap: 6 }}>
         <form className="lw-capture" onSubmit={(e) => void handleDiaryAppend(e)}>
-          <input className="lw-inline-input" style={{ padding: '2px 0' }} value={diaryText} onChange={(e) => setDiaryText(e.target.value)} placeholder="记一句今天的日记…" />
+          <input className="lw-inline-input" style={{ padding: '2px 0' }} value={diaryText} onChange={(e) => setDiaryText(e.target.value)} placeholder={isToday ? "记一句今天的日记…" : "补记 " + selectedDate + " 的日记…"} />
           {diaryText.trim()
             ? <button type="submit" className="lw-btn lw-btn-sm lw-btn-primary">记下</button>
             : diary.exists ? <button type="button" className="lw-btn lw-btn-sm lw-btn-ghost" onClick={onJumpToDiary}>已记 {diary.entryCount || 1} 段</button> : null}
         </form>
         {diary.exists && diary.preview && (
-          <div className="lw-muted lw-ellipsis" style={{ cursor: 'pointer' }} onClick={() => onOpenFile(diary.relPath)}>{diary.preview}</div>
+          <div className="lw-muted lw-ellipsis" style={{ cursor: 'pointer' }} onClick={() => onOpenFile(diary.previewPath ?? diary.relPath)}>{diary.preview}</div>
         )}
       </div>
 
@@ -107,10 +122,33 @@ export function TodayView({ snapshot, selectedDate, onDateChange, onOpenFile, on
         <div className="lw-empty">{groups.length === 0 ? '还没有项目，去「项目」页新建一个吧。' : isToday ? '今天暂无任务。' : '这一天暂无任务。'}</div>
       ) : (
         <div className="lw-stack" style={{ gap: 28 }}>
-          {activeGroups.map((group) => (
-            <ProjectTaskPanel key={group.projectName} group={group} title={group.projectName} isToday={isToday}
-              autoFocusAdd={focusProject === group.projectName} {...taskHandlers} onOpenFile={onOpenFile} />
-          ))}
+          {cards.map((group) => {
+            const name = group.projectName, pinned = pins.includes(name)
+            return (
+              <div key={name} data-scroll-anchor={name}
+                onDragOver={(e) => { if (dragged.current && pinned) e.preventDefault() }}
+                onDrop={(e) => {
+                  if (!dragged.current || !pinned) return
+                  e.preventDefault()
+                  updatePins(movePin(pins, dragged.current, name))
+                  dragged.current = null
+                }}>
+                <ProjectTaskPanel group={group} isToday={isToday} collapseCompleted
+                  headerLeft={<div className="lw-row" style={{ gap: 4, minWidth: 0 }}>
+                    <button type="button" className="lw-icon-btn" aria-pressed={pinned}
+                      style={{ color: pinned ? 'var(--lw-gold)' : 'var(--lw-text-3)', minWidth: 24, padding: 2 }}
+                      title={pinned ? '取消置顶 · 拖动可调整置顶顺序' : '置顶项目'} draggable={pinned}
+                      onDragStart={(e) => { dragged.current = name; e.dataTransfer.setData('text/plain', name); e.dataTransfer.effectAllowed = 'move' }}
+                      onDragEnd={() => { dragged.current = null }}
+                      onClick={() => updatePins(pinned ? pins.filter((v) => v !== name) : [name, ...pins])}>
+                      <span aria-hidden="true" style={{ fontSize: 16 }}>{pinned ? '★' : '☆'}</span>
+                    </button>
+                    <h2 className="lw-section-title">{name}</h2>
+                  </div>}
+                  autoFocusAdd={focusProject === name} {...taskHandlers} onOpenFile={onOpenFile} />
+              </div>
+            )
+          })}
         </div>
       )}
 

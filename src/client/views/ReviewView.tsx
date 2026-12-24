@@ -1,3 +1,4 @@
+import { diaryTimeline } from '../../shared/diaryTimeline.ts'
 import React, { useEffect, useMemo, useState } from 'react'
 import { formatReadableDate, isoWeekDateRange, shiftIsoWeek } from '../../shared/dateUtils.ts'
 import type { BoardSnapshot, DiaryEntrySummary, ReviewStatus, WeekProjectMetrics } from '../../shared/types.ts'
@@ -14,9 +15,7 @@ interface ReviewViewProps {
 }
 
 function cleanDiarySnippet(entry: DiaryEntrySummary): string {
-  let body = (entry.content || '').replace(/\r\n/g, '\n')
-  const fm = body.match(/^---\n[\s\S]*?\n---\n?([\s\S]*)$/)
-  if (fm) body = fm[1] ?? ''
+  const body = diaryTimeline(entry, true).map((seg) => seg.body).join('\n')
   const text = body.split('\n')
     .map((l) => l.trim().replace(/^>\s*\[![a-zA-Z0-9_-]+\][+-]?\s*/, '').replace(/^>\s?/, '').replace(/<\/?font\b[^>]*>/gi, '').replace(/^!\[[^\]]*\]\([^)]+\)$/, ''))
     .filter((l) => l && !/^#{1,4}\s+/.test(l) && !/^---+$/.test(l))
@@ -170,7 +169,7 @@ export function ReviewView({ snapshot, selectedWeek, onWeekChange, onOpenFile, o
           <div className="lw-section-head"><h2 className="lw-section-title">本周日记</h2></div>
           {reviewCenter.weekDiaries.length === 0 ? <div className="lw-muted">本周暂无日记</div> : (
             <div className="lw-stack" style={{ gap: 4 }}>
-              {reviewCenter.weekDiaries.map((d) => (
+              {[...reviewCenter.weekDiaries].reverse().map((d) => (
                 <div key={d.relPath} className="lw-project-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 4, padding: '10px 10px', margin: '0 -10px' }} onClick={() => onOpenFile(d.relPath)}>
                   <div style={{ fontSize: 13, fontWeight: 600 }}>{formatReadableDate(d.date)}</div>
                   <div style={{ fontSize: 13.5, color: 'var(--lw-text-2)', lineHeight: 1.65, display: '-webkit-box', WebkitLineClamp: 4, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{cleanDiarySnippet(d)}</div>

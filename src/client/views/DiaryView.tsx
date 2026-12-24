@@ -1,5 +1,6 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react'
-import { formatMonthLabel, parseStrictYmd, WEEKDAYS } from '../../shared/dateUtils.ts'
+import { diaryTimeline } from '../../shared/diaryTimeline.ts'
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { formatLocalDate, formatMonthLabel, parseStrictYmd, WEEKDAYS } from '../../shared/dateUtils.ts'
 import type { BoardSnapshot, DiaryEntrySummary } from '../../shared/types.ts'
 import type { RunActionFn } from '../App.tsx'
 import { api, rawFileUrl } from '../api.ts'
@@ -7,7 +8,12 @@ import { IconCalendar, IconCheck, IconChevronDown, IconChevronLeft, IconChevronR
 import { MarkdownView } from '../components/MarkdownView.tsx'
 import { Lightbox, openDatePicker, SearchBox, useDismiss } from '../ui.tsx'
 
+export interface DiaryMemory {
+  month?: string; day?: string | null; query?: string; limit?: number; listTop?: number
+}
+
 interface DiaryViewProps {
+  memory: DiaryMemory
   snapshot: BoardSnapshot; defaultDate: string
   onOpenFile: (relPath: string, opts?: { edit?: boolean }) => void; onRunAction: RunActionFn
 }
@@ -29,40 +35,41 @@ function parseDayMeta(iso: string) {
   return { day: String(dt.getUTCDate()).padStart(2, '0'), weekday: WEEKDAYS[dt.getUTCDay()] ?? '' }
 }
 
-function parseDiarySegments(raw: string, entryDate: string): Array<{ time: string | null; body: string }> {
-  let body = raw.replace(/\r\n/g, '\n')
-  const fm = body.match(/^---\n[\s\S]*?\n---\n?([\s\S]*)$/)
-  if (fm) body = fm[1] ?? ''
-  const segs: Array<{ time: string | null; body: string }> = []
-  let time: string | null = null, buf: string[] = []
-  const flush = () => { const j = buf.join('\n').trim(); if (j) segs.push({ time, body: j }); buf = [] }
-  for (const line of body.split('\n')) {
-    const t = line.trim()
-    if (!segs.length && buf.every((b) => !b.trim()) && t.startsWith('# ') && t.includes(entryDate)) continue
-    const tm = /^##\s+(\d{1,2}:\d{2})(?:\s+(.*))?$/.exec(t)
-    if (tm) { flush(); time = tm[1]!; if (tm[2]?.trim()) buf.push(`**${tm[2].trim()}**`); continue }
-    buf.push(line)
-  }
-  flush()
-  return segs
-}
-
 const unreferencedImages = (e: DiaryEntrySummary) =>
   e.images.filter((p) => { const b = p.split('/').pop() ?? p; return !e.content.includes(b) && !e.content.includes(encodeURI(b)) })
 
-export function DiaryView({ snapshot, defaultDate, onOpenFile, onRunAction }: DiaryViewProps) {
-  const [writeDate, setWriteDate] = useState(defaultDate)
+export function DiaryView({ memory, snapshot, defaultDate, onOpenFile, onRunAction }: DiaryViewProps) {
+  const [writeTime, setWriteTime] = useState('')
+  const [choosingTime, setChoosingTime] = useState(false)
+  const today = formatLocalDate()
+  const [customDate, setWriteDate] = useState('')
   const [draft, setDraft] = useState('')
-  const [selectedMonth, setSelectedMonth] = useState('ALL')
-  const [selectedDayFilter, setSelectedDayFilter] = useState<string | null>(null)
+  const [selectedMonth, setSelectedMonth] = useState(memory.month ?? 'ALL')
+  const [selectedDayFilter, changeDay] = useState<string | null>(memory.day ?? null)
+  const writeDate = customDate || selectedDayFilter || defaultDate
   const [monthMenuOpen, setMonthMenuOpen] = useState(false)
-  const [query, setQuery] = useState('')
-  const [visibleLimit, setVisibleLimit] = useState(PAGE_SIZE)
+  const [query, setQuery] = useState(memory.query ?? '')
+  const [visibleLimit, setVisibleLimit] = useState(memory.limit ?? PAGE_SIZE)
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null)
   const composerRef = useRef<HTMLTextAreaElement | null>(null)
   const writeDateRef = useRef<HTMLInputElement | null>(null)
   const jumpDateRef = useRef<HTMLInputElement | null>(null)
   const submitting = useRef(false)
+  const restoreTop = useRef<number | null>(null)
+  const setSelectedDayFilter = (day: string | null, back = false) => {
+    const main = composerRef.current?.closest('main')
+    if (draft.trim() || writeTime) setWriteDate(writeDate)
+    else setWriteDate('')
+    if (day && !selectedDayFilter) memory.listTop = main?.scrollTop ?? 0
+    if (day !== selectedDayFilter) restoreTop.current = back ? memory.listTop ?? 0 : 0
+    changeDay(day)
+  }
+  useLayoutEffect(() => {
+    Object.assign(memory, { month: selectedMonth, day: selectedDayFilter, query, limit: visibleLimit })
+    const main = composerRef.current?.closest('main')
+    if (main && restoreTop.current !== null) main.scrollTop = restoreTop.current
+    restoreTop.current = null
+  }, [memory, selectedMonth, selectedDayFilter, query, visibleLimit])
 
   useEffect(() => {
     const el = composerRef.current
@@ -103,15 +110,22 @@ export function DiaryView({ snapshot, defaultDate, onOpenFile, onRunAction }: Di
     e?.preventDefault()
     const trimmed = draft.trim()
     if (!trimmed || submitting.current) return
+    if (composerRef.current?.form && !composerRef.current.form.reportValidity()) return
     submitting.current = true
-    try { if (await onRunAction(() => api.appendDiary(trimmed, writeDate))) setDraft((v) => (v.trim() === trimmed ? '' : v)) }
+    try {
+      if (await onRunAction(() => api.appendDiary(trimmed, writeDate, writeTime || undefined))) {
+        setDraft((v) => (v.trim() === trimmed ? '' : v))
+        setWriteTime((v) => v === writeTime ? '' : v)
+        setChoosingTime(false)
+      }
+    }
     finally { submitting.current = false }
   }
 
   const curIdx = selectedMonth !== 'ALL' ? monthsAsc.indexOf(selectedMonth) : -1
   const prevMonth = curIdx > 0 ? monthsAsc[curIdx - 1]! : null
   const nextMonth = curIdx >= 0 && curIdx < monthsAsc.length - 1 ? monthsAsc[curIdx + 1]! : null
-  const triggerLabel = selectedDayFilter ?? (selectedMonth === 'ALL' ? '全部月份' : formatMonthLabel(selectedMonth))
+  const triggerLabel = selectedDayFilter ? selectedDayFilter + ' · 从早到晚' : (selectedMonth === 'ALL' ? '全部月份' : formatMonthLabel(selectedMonth))
 
   return (
     <div className="lw-canvas">
@@ -120,13 +134,21 @@ export function DiaryView({ snapshot, defaultDate, onOpenFile, onRunAction }: Di
           onKeyDown={(e) => { if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); void handleSubmit() } }}
           placeholder="写点此刻的想法或生活…" />
         <div className="lw-between">
-          <div style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}>
+          <div style={{ position: 'relative', display: 'inline-flex', alignItems: 'center', flexWrap: 'wrap' }}>
             <button type="button" className="lw-btn lw-btn-sm lw-btn-ghost"
-              style={{ marginLeft: -6, padding: '0 7px', height: 26, fontSize: 12.5, color: writeDate !== snapshot.date ? 'var(--lw-accent-text)' : 'var(--lw-muted)' }}
+              style={{ marginLeft: -6, padding: '0 7px', height: 26, fontSize: 12.5, color: writeDate !== today ? 'var(--lw-accent-text)' : 'var(--lw-muted)' }}
               title="切换记录日期" onClick={() => openDatePicker(writeDateRef)}>
-              <IconCalendar size={12.5} /><span>{formatComposerDate(writeDate, snapshot.date)}</span>
+              <IconCalendar size={12.5} /><span>{formatComposerDate(writeDate, today)}</span>
             </button>
             <input ref={writeDateRef} type="date" className="lw-sr-date" value={writeDate} onChange={(e) => { if (e.target.value) setWriteDate(e.target.value) }} />
+            {choosingTime || writeTime ? <>
+              <input aria-label="补记时间" type="time" value={writeTime} autoFocus
+                style={{ color: 'var(--lw-text-2)', fontSize: 12, border: 0, background: 'transparent', width: 100 }}
+                onChange={(e) => setWriteTime(e.target.value)} />
+              <button type="button" className="lw-icon-btn" title="恢复当前时间" onClick={() => { setWriteTime(''); setChoosingTime(false) }}><IconX size={12} /></button>
+            </> : (
+              <button type="button" className="lw-btn lw-btn-sm lw-btn-ghost" title="默认记录当前时间，点此补记" onClick={() => setChoosingTime(true)}>补记时间</button>
+            )}
           </div>
           <button type="submit" className="lw-btn lw-btn-sm lw-btn-primary" disabled={!draft.trim()}>记录</button>
         </div>
@@ -183,7 +205,7 @@ export function DiaryView({ snapshot, defaultDate, onOpenFile, onRunAction }: Di
             </button>
           )}
           {selectedDayFilter && (
-            <button type="button" className="lw-icon-btn" style={{ height: 24, minWidth: 24 }} title="清除日期筛选" onClick={() => setSelectedDayFilter(null)}><IconX size={13} /></button>
+            <button type="button" className="lw-btn lw-btn-sm lw-btn-ghost" title="返回日记列表" onClick={() => setSelectedDayFilter(null, true)}><IconChevronLeft size={13} />返回列表</button>
           )}
           <input ref={jumpDateRef} type="date" className="lw-sr-date" value={selectedDayFilter ?? defaultDate} onChange={(e) => { if (e.target.value) { setSelectedDayFilter(e.target.value); setMonthMenuOpen(false) } }} />
         </div>
@@ -200,12 +222,13 @@ export function DiaryView({ snapshot, defaultDate, onOpenFile, onRunAction }: Di
               {entries.map((entry) => {
                 const { day, weekday } = parseDayMeta(entry.date)
                 const parts = entry.parts ?? [entry]
-                const segs = parts.flatMap((part) =>
-                  parseDiarySegments(part.content, entry.date).map((seg) => ({ ...seg, path: part.relPath })))
+                const segs = diaryTimeline(entry, Boolean(selectedDayFilter))
                 const extraImgs = unreferencedImages(entry)
                 return (
-                  <article key={entry.relPath} className="lw-diary-entry lw-diary-day">
-                    <div className="lw-diary-gutter"><span className="lw-diary-daynum">{day}</span><span className="lw-diary-weekday">{weekday}</span></div>
+                  <article key={entry.relPath} data-scroll-anchor={entry.date} className="lw-diary-entry lw-diary-day">
+                    <div className="lw-diary-gutter"><button type="button" className="lw-diary-daynum" style={{ background: 'none', border: 0, cursor: 'pointer', padding: 0 }}
+                      title={selectedDayFilter ? '返回日记列表' : '按从早到晚的顺序看这一天'}
+                      onClick={() => setSelectedDayFilter(selectedDayFilter ? null : entry.date, !!selectedDayFilter)}>{day}</button><span className="lw-diary-weekday">{weekday}</span></div>
                     <div className="lw-diary-body">
                       <div className="lw-hover-actions lw-diary-edit-btn">
                         {parts.map((part, index) => (
