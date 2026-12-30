@@ -309,10 +309,11 @@ export function resolveVaultPath(vaultRoot: string, relPath: string): {
   if (!relPath || typeof relPath !== 'string' || relPath.includes('\0')) {
     throw new Error('Path is required')
   }
-  if (isAbsolute(relPath) || /^[a-zA-Z]:/.test(relPath) || relPath.startsWith('\\\\')) {
+  // A vault can contain paths written on another OS. Check both separators.
+  if (/^(?:[\\/]|[a-zA-Z]:)/.test(relPath)) {
     throw new Error(`Path must be relative to vault: ${relPath}`)
   }
-  const cleaned = relPath.replace(/\\/g, '/').replace(/^\/+/, '')
+  const cleaned = relPath.replace(/\\/g, '/')
   if (!cleaned || cleaned === '.') throw new Error(`Invalid relative path: ${relPath}`)
   const rootAbs = resolve(vaultRoot)
   const targetAbs = resolve(rootAbs, cleaned)
