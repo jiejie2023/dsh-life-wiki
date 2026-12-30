@@ -1,6 +1,6 @@
 # Life Wiki（人生知识库）
 
-面向 **DeepSeek Harness（DSH 0.2.x / 0.3.x）** 的本地优先 Markdown 个人项目、日记、复盘与知识库插件。已使用 DSH Desktop 0.3.0-rc.4 的运行时组件做集成测试。
+面向 **DeepSeek Harness（DSH 0.2.x / 0.3.x / 0.4.x）** 的本地优先 Markdown 个人项目、日记、复盘与知识库插件。v0.1.2 已使用 DSH Desktop 0.4.0-rc.1 的运行时组件做集成测试。
 
 所有项目、每日任务、日记、周复盘、收件箱和知识页都以纯文本 Markdown 保存在你选定的本地文件夹里——无隐藏数据库、不绑定云服务，随时可用 Obsidian、VS Code 或本地 Git 打开与版本回退。
 
@@ -54,7 +54,7 @@
 
 1. 在 DSH Desktop → **插件 → 添加插件** 中直接输入 GitHub Release 安装包地址（也可从 [GitHub Releases](https://github.com/jiejie2023/dsh-life-wiki/releases) 下载 `.tgz` 后用 `file:` 安装）：
    ```text
-   https://github.com/jiejie2023/dsh-life-wiki/releases/download/v<version>/dsh-life-wiki-<version>.tgz
+   https://github.com/jiejie2023/dsh-life-wiki/releases/download/v0.1.2/dsh-life-wiki-0.1.2.tgz
    ```
 2. 重启或刷新 DSH 后，点击左侧栏 **Life Wiki**，新建或打开本地目录即可使用。
 3. 后续有新版本发布到 GitHub Releases 时，顶栏右上角会自动出现更新提示按钮，**设置 → 插件版本** 中也可随时手动检查并一键更新（校验包名、版本与 SHA-256，更新后从系统托盘彻底退出并重启 DSH 生效）。
@@ -80,12 +80,12 @@ npm run test:all
 npm pack
 ```
 
-- 打包安装：在 DSH 添加 `file:/path/to/dsh-life-wiki/dsh-life-wiki-0.1.1.tgz`。
+- 打包安装：在 DSH 添加 `file:/path/to/dsh-life-wiki/dsh-life-wiki-0.1.2.tgz`。
 - 本地联动开发：在 DSH 添加 `link:/path/to/dsh-life-wiki`，修改前端后运行 `npm run build` 即可热重载（修改后端 `src/host` 或 `src/core` 后需从系统托盘彻底退出并重开 DSH）。
 
 ## DSH Desktop 运行时测试
 
-构建后将 `DSH_RUNTIME_ROOT` 指向桌面端安装目录下的 `resources/app/dsh`，例如在 PowerShell 中运行
+构建后将 `DSH_RUNTIME_ROOT` 指向包含 `package.json` 和 `node_modules` 的桌面端运行时目录。如果安装目录中只有 `resources/app.asar`，请先把它解包到临时目录，使用其中的 `dsh` 子目录。可选设置 `DSH_PLUGIN_ROOT` 指向已安装的插件目录，验证实际安装包。以下是未封装运行时的 PowerShell 示例。
 
 ```powershell
 $env:DSH_RUNTIME_ROOT = 'C:\path\to\DeepSeek Harness\resources\app\dsh'

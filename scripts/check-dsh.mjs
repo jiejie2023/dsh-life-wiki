@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { test } from 'node:test'
 import vm from 'node:vm'
 import { createElement } from 'react'
@@ -15,10 +16,15 @@ const runtime = createRequire(resolve(root, 'package.json'))
 const local = createRequire(import.meta.url)
 const cordis = runtime('@deepseek-ai/cordis')
 const { version } = runtime('./package.json')
-const manifest = local('../package.json')
+const pluginFiles = process.env.DSH_PLUGIN_ROOT
+  ? createRequire(resolve(process.env.DSH_PLUGIN_ROOT, 'package.json'))
+  : createRequire(local.resolve('../package.json'))
+const manifest = pluginFiles('./package.json')
 
 test(`DSH ${version} accepts the declared engine range`, () => {
   assert.ok(runtime('semver').satisfies(version, manifest.engines.dsh, { includePrerelease: true }))
+  const { evaluatePluginCompatibility } = runtime('@deepseek-ai/dsh-app-boot')
+  assert.equal(evaluatePluginCompatibility(manifest, {}, version), undefined)
 })
 
 test('Desktop registers and removes authenticated Life Wiki routes', async (t) => {
@@ -31,7 +37,7 @@ test('Desktop registers and removes authenticated Life Wiki routes', async (t) =
     await rm(home, { recursive: true, force: true })
   })
   await ctx.plugin(runtime('@deepseek-ai/dsh-host-webserver').default, { host: '127.0.0.1', port: 0 })
-  const plugin = ctx.plugin(await import('../lib/index.js'))
+  const plugin = ctx.plugin(await import(pathToFileURL(pluginFiles.resolve(manifest.exports['.'])).href))
   await plugin
   const url = ctx.webServer.getOrigin() + '/api/life-wiki/settings'
   const request = () => fetch(url, { headers: { origin: 'dsh-app://app' } })
@@ -60,7 +66,7 @@ test('Desktop handles late declarations, layout reload and plugin disposal', asy
   for (const file of [
     runtime.resolve('@deepseek-ai/dsh-client-ui-slots/client'),
     runtime.resolve('@deepseek-ai/dsh-client-ui-renderer/client'),
-    local.resolve('../lib/client.js'),
+    pluginFiles.resolve(manifest.exports['./client']),
   ]) {
     vm.runInNewContext(await readFile(file, 'utf8'), { window, console, queueMicrotask, document }, { filename: file })
   }
